@@ -705,24 +705,49 @@ fn quit(app: AppHandle) {
     app.exit(0);
 }
 
+fn restore_palette_resizing(window: tauri::WebviewWindow, minimum: LogicalSize<f64>) {
+    glib::timeout_add_local_once(Duration::from_millis(250), move || {
+        let _ = window.set_max_size(None::<Size>);
+        let _ = window.set_min_size(Some(minimum));
+        let _ = window.set_resizable(true);
+    });
+}
+
 fn open(app: &AppHandle, data: &mut AppData, route: &'static str) {
     data.route = route;
     data.route_revision += 1;
     data.mark_activity();
+    let defaults = &app.config().app.windows[0];
+    let hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
+    let minimum = LogicalSize::new(
+        defaults.min_width.unwrap_or(0.0),
+        defaults.min_height.unwrap_or(0.0),
+    );
     if let Some(window) = app.get_webview_window("main") {
         if matches!(window.is_visible(), Ok(false)) {
+            let _ = window.set_fullscreen(false);
+            let _ = window.unmaximize();
+            if hyprland {
+                // Hiding unmaps the window. Hyprland classifies it again when shown.
+                let size = LogicalSize::new(defaults.width, defaults.height);
+                let _ = window.set_min_size(Some(size));
+                let _ = window.set_max_size(Some(size));
+                let _ = window.set_size(size);
+                let _ = window.set_resizable(false);
+            }
             if let Err(error) = window.reload().and_then(|()| window.show()) {
                 eprintln!("tanuki: unable to reopen the palette: {error}");
                 return;
+            }
+            if hyprland {
+                restore_palette_resizing(window.clone(), minimum);
             }
         }
         let _ = window.unminimize();
         let _ = window.set_focus();
         return;
     }
-    let defaults = &app.config().app.windows[0];
     let mut config = defaults.clone();
-    let hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
     if hyprland {
         // Hyprland floats fixed-size windows when they first map.
         config.resizable = false;
@@ -755,17 +780,7 @@ fn open(app: &AppHandle, data: &mut AppData, route: &'static str) {
             .build()
     });
     match builder {
-        Ok(window) if hyprland => {
-            let minimum = LogicalSize::new(
-                defaults.min_width.unwrap_or(0.0),
-                defaults.min_height.unwrap_or(0.0),
-            );
-            glib::timeout_add_local_once(Duration::from_millis(250), move || {
-                let _ = window.set_max_size(None::<Size>);
-                let _ = window.set_min_size(Some(minimum));
-                let _ = window.set_resizable(true);
-            });
-        }
+        Ok(window) if hyprland => restore_palette_resizing(window, minimum),
         Ok(_) => {}
         Err(error) => eprintln!("tanuki: unable to open the palette: {error}"),
     }
