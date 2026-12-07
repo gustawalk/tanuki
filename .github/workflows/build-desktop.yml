@@ -92,6 +92,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mapfile -t assets < <(find release-assets -type f \( -name '*.deb' -o -name '*.AppImage' -o -name '*.AppImage.sig' -o -name 'latest.json' \))
-          test "${#assets[@]}" -eq 4
+          mapfile -t assets < <(find release-assets -type f \( -name '*.deb' -o -name '*.AppImage' -o -name 'latest.json' \))
+          test "${#assets[@]}" -eq 3
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --notes-file release-notes.md
