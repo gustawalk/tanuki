@@ -31,8 +31,17 @@
       "devCsp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self' 'unsafe-inline'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420; base-uri 'none'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'none'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFCNUM0QTU4QzhDQTVBNTMKUldSVFdzcklXRXBjcStaSEZ0eWhNbFRlam02L3Uvdm9tSzRCRUtkN2RtU3hDOGdSVmc1anJUYkUK",
+      "endpoints": [
+        "https://github.com/gustawalk/tanuki/releases/latest/download/latest.json"
+      ]
+    }
+  },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": [
       "deb",
       "appimage"

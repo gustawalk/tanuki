@@ -10,13 +10,11 @@ static LOOKUP_SLOTS: Semaphore = Semaphore::const_new(2);
 pub enum Provider {
     Wikipedia,
     JokeApi,
-    TanukiReleases,
 }
 
 impl Provider {
     fn url(self) -> &'static str {
         match self {
-            Self::TanukiReleases => "https://api.github.com/repos/gustawalk/tanuki/releases/latest",
             Self::Wikipedia => "https://en.wikipedia.org/w/api.php",
             Self::JokeApi => {
                 "https://v2.jokeapi.dev/joke/Programming,Pun?safe-mode&lang=en&amount=8&blacklistFlags=nsfw,religious,political,racist,sexist,explicit"
@@ -26,7 +24,6 @@ impl Provider {
 
     fn name(self) -> &'static str {
         match self {
-            Self::TanukiReleases => "GitHub Releases",
             Self::Wikipedia => "Wikipedia",
             Self::JokeApi => "JokeAPI",
         }

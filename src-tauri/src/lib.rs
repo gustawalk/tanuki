@@ -24,6 +24,8 @@ use tanuki_command::{
 use tanuki_event::{Event, Kind, Message, now, source_label};
 use tanuki_pet::{Pet, Preview, State as PetState};
 use tauri::{AppHandle, LogicalSize, Manager, RunEvent, Size, State, WebviewWindowBuilder};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_updater::UpdaterExt;
 use webkit2gtk::WebViewExt;
 
 pub use ipc::send;
@@ -605,83 +607,80 @@ fn replace_pet(data: State<'_, Managed>, id: String, target: String) -> Result<(
     Ok(())
 }
 
-#[derive(Clone, Serialize)]
-struct ReleaseUpdate {
-    version: String,
-    new_states: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    body: Option<String>,
-}
-
-#[derive(Default)]
-struct ReleaseCheck(tokio::sync::Mutex<Option<(Instant, Option<ReleaseUpdate>)>>);
-
-#[tauri::command]
-async fn check_release(check: State<'_, ReleaseCheck>) -> Result<Option<ReleaseUpdate>, String> {
-    let mut cached = check.0.lock().await;
-    if let Some((time, update)) = cached.as_ref()
-        && time.elapsed() < Duration::from_secs(600)
+fn open_release_page(url: &str) {
+    if std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .is_err()
     {
-        return Ok(update.clone());
+        eprintln!("tanuki: could not open {url}");
     }
-    let update = remote::lookup(|| {
-        let release: Release = remote::get_json(
-            remote::Provider::TanukiReleases,
-            &[],
-            Instant::now() + Duration::from_secs(5),
-        )?;
-        let version = release
-            .tag_name
-            .strip_prefix('v')
-            .unwrap_or(&release.tag_name);
-        let Ok(version) = semver::Version::parse(version) else {
-            return Ok(None);
+}
+
+fn check_for_updates(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Ok(updater) = handle.updater() else {
+            return;
         };
-        let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
-        if version <= current {
-            return Ok(None);
+        let Ok(Some(update)) = updater.check().await else {
+            return;
+        };
+        let version = update.version.clone();
+        if std::env::var_os("APPIMAGE").is_some() {
+            let handle = handle.clone();
+            handle
+                .dialog()
+                .message(format!("Tanuki {version} is available. Update now?"))
+                .title("Tanuki update")
+                .kind(MessageDialogKind::Info)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Update".into(),
+                    "Later".into(),
+                ))
+                .show(move |update_now| {
+                    if !update_now {
+                        return;
+                    }
+                    let handle = handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if update
+                            .download_and_install(|_, _| {}, || {})
+                            .await
+                            .is_ok()
+                        {
+                            handle.restart();
+                        } else {
+                            handle
+                                .dialog()
+                                .message("The update could not be installed. Download it from the Tanuki release page instead.")
+                                .title("Update failed")
+                                .kind(MessageDialogKind::Error)
+                                .show(|_| {});
+                        }
+                    });
+                });
+        } else {
+            // Debian and RPM installs cannot be replaced in place, so point the
+            // user at the release page instead of downloading an AppImage.
+            handle
+                .dialog()
+                .message(format!(
+                    "Tanuki {version} is available. Open the release page to download it?"
+                ))
+                .title("Tanuki update")
+                .kind(MessageDialogKind::Info)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Open page".into(),
+                    "Later".into(),
+                ))
+                .show(|open| {
+                    if open {
+                        open_release_page("https://github.com/gustawalk/tanuki/releases/latest");
+                    }
+                });
         }
-        let states = release
-            .body
-            .as_deref()
-            .unwrap_or_default()
-            .lines()
-            .find_map(|line| {
-                let data = line
-                    .strip_prefix("<!-- tanuki-states: ")?
-                    .strip_suffix(" -->")?;
-                serde_json::from_str::<Vec<String>>(data).ok()
-            })
-            .unwrap_or_default();
-        let new_states = states
-            .into_iter()
-            .filter(|state| {
-                !state.is_empty()
-                    && state.len() <= 32
-                    && state
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
-                    && !PetState::ALL.iter().any(|known| {
-                        serde_json::to_value(known)
-                            .ok()
-                            .and_then(|value| value.as_str().map(|name| name == state))
-                            .unwrap_or(false)
-                    })
-            })
-            .take(12)
-            .collect();
-        Ok(Some(ReleaseUpdate {
-            version: version.to_string(),
-            new_states,
-        }))
-    })
-    .await;
-    *cached = Some((Instant::now(), update.as_ref().ok().cloned().flatten()));
-    update
+    });
 }
 
 #[tauri::command]
@@ -1188,7 +1187,8 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     tauri::Builder::default()
-        .manage(ReleaseCheck::default())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let root = app.path().app_local_data_dir()?;
             let mut store = Store::load(root)?;
@@ -1236,6 +1236,7 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             run_overlay(app.handle().clone(), server, overlay, tray);
+            check_for_updates(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1262,7 +1263,6 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
             pet_preview,
             install_pet,
             replace_pet,
-            check_release,
             activate_pet,
             remove_pet,
             hide_palette,

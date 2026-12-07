@@ -28,7 +28,6 @@ export function PetsPage({ installed, activeId, refresh }: {
   activeId: string;
   refresh: () => Promise<void>;
 }) {
-  const [release, setRelease] = useState<{ version: string; new_states: string[] } | null>(null);
   const [section, setSection] = useState<"library" | "create">("library");
   const [selected, setSelected] = useState(activeId);
   const [state, setState] = useState<Animation>("idle");
@@ -47,15 +46,6 @@ export function PetsPage({ installed, activeId, refresh }: {
   const alive = useRef(true);
   const id = installed.includes(selected) ? selected : activeId;
   const packId = customId ?? slug(name);
-
-  useEffect(() => {
-    let active = true;
-    const check = () => void invoke<typeof release>("check_release")
-      .then((update) => { if (active) setRelease(update); }).catch(() => {});
-    check();
-    const timer = window.setInterval(check, 600_000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, []);
 
   useEffect(() => {
     alive.current = true;
@@ -182,14 +172,6 @@ export function PetsPage({ installed, activeId, refresh }: {
 
   return <div className="pets-page">
     <header className="page-heading"><h1 tabIndex={-1}>Pets</h1></header>
-    {release && <section className="pet-card" role="status">
-      <strong>Tanuki {release.version} is available</strong>
-      {release.new_states.length > 0 && <p>New pet animations: {release.new_states.map((state) => state.replace(/_/g, " ")).join(", ")}.</p>}
-      <div className="actions"><button type="button" onClick={() => void operation(async () => {
-        await invoke("copy_text", { text: "https://github.com/gustawalk/tanuki/releases/latest" });
-        setFeedback("Release link copied.");
-      })}>Copy release link</button></div>
-    </section>}
     <div className="settings-sections" role="group" aria-label="Pet sections">
       <button type="button" aria-pressed={section === "library"} disabled={busy} onClick={() => setSection("library")}>My pets</button>
       <button type="button" aria-pressed={section === "create"} disabled={busy} onClick={() => setSection("create")}>Create a pet</button>
