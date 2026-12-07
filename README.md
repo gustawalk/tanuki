@@ -37,7 +37,7 @@ Tanuki starts in the system tray. Its menu opens Settings, shows or hides the pe
 
 The shortcut starts Tanuki if needed. Use Escape to dismiss the palette while leaving Tanuki running. Drag the pet to reposition it or move it to another monitor. Right-click the pet for Settings, Hide pet, and Quit Tanuki. Open the Commands tab from Settings to use the command palette. Settings lets you choose an output, change size and speed, and enable click-through. Use the shortcut to get back to settings while the pet is hidden or click-through is active. Use `tanuki --background` for session startup with the palette closed. See [Hyprland binds](https://wiki.hypr.land/configuring/core/binds/).
 
-After three idle minutes, the pet yawns and looks tired. After five idle minutes, it falls asleep. Click the pet to wake it. Settings → Pet controls size, animation speed, the fixed or randomized time before the pet gets tired, and how long it stays tired before sleeping. You can also turn off idle sleep, wake the pet on hover, or mute the yawn. The yawn plays through PipeWire or PulseAudio when available.
+After three idle minutes, the pet yawns and looks tired, alternating between its tired and idle animations until it falls asleep. After five idle minutes, it falls asleep. Click the pet to wake it. Settings → Pet controls size, animation speed, the fixed or randomized time before the pet gets tired, and how long it stays tired before sleeping. You can also turn off idle sleep or wake the pet on hover. When the pet yawns, a "Yaawn…" balloon appears.
 
 ## Commands and agent setup
 
@@ -87,7 +87,7 @@ To assemble a pack by hand, create a ZIP archive with a `.pet` or `.zip` extensi
 
 Optional animation names are `working`, `attention`, `tired`, `sleep`, and `happy`. Missing optional animations use idle. Frame dimensions range from 1 to 256 logical source pixels, frame counts from 1 to 64, sheet widths up to 8192 pixels, and frame timing from 16 to 5000 ms. Archives may occupy up to 16 MiB, with up to 8 MiB per PNG and 32 MiB total when extracted. Version 1 packs contain the manifest and ordinary PNG assets. Choose **Import pack…** in **Pets**, review the animations, and install the pack. Select **Use this pet** to put it on your desktop.
 
-When asking an AI for pet sprites, request a seamless infinite loop for repeating states. Preview the last-to-first transition at playback speed. Make the tired animation end in a resting pose because Tanuki plays it once per tired period, then holds that frame.
+When asking an AI for pet sprites, request a seamless infinite loop for repeating states. Preview the last-to-first transition at playback speed. During the tired period Tanuki alternates between the tired animation and one to five loops of idle, so make the tired animation loop cleanly and settle back into the idle resting pose.
 
 To replace a custom pet, preview an archive or build a pack from PNG sheets, choose the existing pack under **Replace an installed pet**, and click **Replace pet**. Tanuki keeps the installed ID and immediately refreshes the desktop pet if it is active.
 
