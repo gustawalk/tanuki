@@ -1,0 +1,219 @@
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+use tanuki_command::ScheduleKind;
+use tanuki_event::Kind;
+
+use crate::model::SpeechInterval;
+
+#[derive(Default)]
+pub struct Cadence(Option<(SpeechInterval, Instant)>);
+
+impl Cadence {
+    pub fn ready(&mut self, interval: Option<SpeechInterval>, now: Instant) -> bool {
+        let Some(interval) = interval else {
+            self.0 = None;
+            return false;
+        };
+        if self.0.is_none_or(|(previous, _)| previous != interval) {
+            self.postpone(interval, now);
+        }
+        self.0.is_some_and(|(_, due)| now >= due)
+    }
+
+    pub fn postpone(&mut self, interval: SpeechInterval, now: Instant) {
+        self.0 = Some((interval, now + interval.delay()));
+    }
+}
+
+pub struct Balloon {
+    pub text: String,
+    remaining: Duration,
+    updated_at: Instant,
+}
+
+impl Balloon {
+    pub fn new(text: String, now: Instant) -> Self {
+        let characters = text.chars().count().min(350) as u64;
+        let remaining = Duration::from_millis((2500 + characters * 45).max(3500));
+        Self {
+            text,
+            remaining,
+            updated_at: now,
+        }
+    }
+
+    pub fn advance(&mut self, now: Instant, hovered: bool) -> bool {
+        if !hovered {
+            self.remaining = self.remaining.saturating_sub(now - self.updated_at);
+        }
+        self.updated_at = now;
+        !self.remaining.is_zero()
+    }
+}
+
+const LINES: [&[&str]; 8] = [
+    &[
+        "{agent} just checked in.",
+        "{agent} is here.",
+        "Good to see you, {agent}.",
+    ],
+    &[
+        "{agent} is on it.",
+        "{agent} got to work.",
+        "{agent} picked up the request.",
+    ],
+    &[
+        "{agent} wrapped up its turn.",
+        "{agent} has finished this round.",
+        "{agent} is done for now.",
+    ],
+    &[
+        "{agent} finished the task.",
+        "{agent} got the job done.",
+        "Good news. {agent} completed the task.",
+    ],
+    &[
+        "Time’s up!",
+        "Your timer just went off.",
+        "Ding! The timer’s done.",
+    ],
+    &[
+        "A little reminder for you.",
+        "You asked me to remind you.",
+        "It's time for your reminder.",
+    ],
+    &[
+        "Still working. One step at a time.",
+        "I'm keeping an eye on this.",
+        "A little progress is still progress.",
+    ],
+    &[
+        "Hello! I’m right here.",
+        "You got my attention.",
+        "Hey! What are we working on?",
+    ],
+];
+
+#[derive(Default)]
+pub struct Speech {
+    last: [Option<usize>; LINES.len()],
+    pending: VecDeque<String>,
+}
+
+impl Speech {
+    fn line(&mut self, kind: usize, agent: &str, detail: &str) -> String {
+        let lines = LINES[kind];
+        let mut index = rand::random::<u32>() as usize % lines.len();
+        if self.last[kind] == Some(index) {
+            index = (index + 1) % lines.len();
+        }
+        self.last[kind] = Some(index);
+        let mut text = lines[index].replace("{agent}", agent);
+        if !detail.is_empty() {
+            text.push_str("\n");
+            text.push_str(detail);
+        }
+        text
+    }
+
+    pub fn agent(&mut self, kind: Kind, source: &str, project: &str) -> Option<String> {
+        let index = match kind {
+            Kind::SessionStart => 0,
+            Kind::PromptSubmitted => 1,
+            Kind::TurnCompleted => 2,
+            Kind::TaskSucceeded => 3,
+            _ => return None,
+        };
+        Some(self.line(index, source, project))
+    }
+
+    pub fn deadline(&mut self, kind: ScheduleKind, label: &str) {
+        let (index, detail) = match kind {
+            ScheduleKind::Timer => (4, if label == "Timer" { "" } else { label }),
+            ScheduleKind::Reminder => (5, label),
+        };
+        let text = self.line(index, "", detail);
+        self.enqueue(text);
+    }
+
+    pub fn working(&mut self) -> String {
+        self.line(6, "", "")
+    }
+
+    pub fn interaction(&mut self) -> String {
+        self.line(7, "", "")
+    }
+
+    pub fn enqueue(&mut self, text: String) {
+        if self.pending.len() == 8 {
+            self.pending.pop_front();
+        }
+        self.pending.push_back(text);
+    }
+
+    pub fn pop(&mut self) -> Option<String> {
+        self.pending.pop_front()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speech_cadence_waits_for_the_interval_and_can_defer_when_busy() {
+        let mut cadence = Cadence::default();
+        let interval = SpeechInterval {
+            min_seconds: 300,
+            max_seconds: 300,
+        };
+        let now = Instant::now();
+        assert!(!cadence.ready(Some(interval), now));
+        assert!(!cadence.ready(Some(interval), now + Duration::from_secs(299)));
+        assert!(cadence.ready(Some(interval), now + Duration::from_secs(300)));
+        let later = now + Duration::from_secs(600);
+        assert!(cadence.ready(Some(interval), later));
+        cadence.postpone(interval, later);
+        assert!(!cadence.ready(Some(interval), later));
+    }
+
+    #[test]
+    fn balloon_duration_tracks_characters_and_pauses_when_hovered() {
+        let now = Instant::now();
+        let mut short = Balloon::new("Hi!".into(), now);
+        let mut long = Balloon::new("é".repeat(100), now);
+        assert_eq!(long.remaining, Balloon::new("a".repeat(100), now).remaining);
+
+        let after_four_seconds = now + Duration::from_secs(4);
+        assert!(!short.advance(after_four_seconds, false));
+        assert!(long.advance(after_four_seconds, false));
+
+        let after_hover = after_four_seconds + Duration::from_secs(30);
+        assert!(long.advance(after_hover, true));
+        assert!(long.advance(after_hover + Duration::from_secs(2), false));
+        assert!(!long.advance(after_hover + Duration::from_secs(3), false));
+    }
+
+    #[test]
+    fn wording_varies_without_losing_the_agent_or_reminder() {
+        let mut speech = Speech::default();
+        let first = speech
+            .agent(Kind::TurnCompleted, "Codex", "Tanuki")
+            .unwrap();
+        let second = speech
+            .agent(Kind::TurnCompleted, "Codex", "Tanuki")
+            .unwrap();
+        assert_ne!(first, second);
+        assert!(
+            [first, second]
+                .iter()
+                .all(|line| line.starts_with("Codex") && line.ends_with("Tanuki"))
+        );
+        speech.deadline(ScheduleKind::Timer, "Tea");
+        speech.deadline(ScheduleKind::Reminder, "Review");
+        assert!(speech.pop().unwrap().ends_with("Tea"));
+        assert!(speech.pop().unwrap().ends_with("Review"));
+    }
+}

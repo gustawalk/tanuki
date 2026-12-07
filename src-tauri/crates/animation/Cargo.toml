@@ -1,0 +1,7 @@
+[package]
+name = "tanuki-animation"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tanuki-pet = { path = "../pet" }

@@ -1,0 +1,301 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import { Select } from "./Select";
+import { Sprite, animations } from "./PetPreview";
+import type { Animation, Sheet } from "./PetPreview";
+import starterPrompt from "./pet-starter-prompt.txt?raw";
+
+const states: Record<Animation, string> = {
+  idle: "Idle", working: "Working", attention: "Attention",
+  tired: "Tired", sleep: "Sleep", happy: "Happy",
+};
+const stateOptions = animations.map((value) => ({ value, label: states[value] }));
+const archiveLimit = 16 * 1024 * 1024;
+const sheetLimit = 8 * 1024 * 1024;
+type Candidate = { id: string; name: string };
+type DraftSheet = { file?: File; frames: number; frame_ms: number };
+const sheetDefaults = { frames: 6, frame_ms: 180 };
+
+function slug(name: string) {
+  const id = name.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return (id && !/^[a-z]/.test(id) ? "pet-" + id : id).slice(0, 48).replace(/-+$/, "");
+}
+
+export function PetsPage({ installed, activeId, refresh }: {
+  installed: string[];
+  activeId: string;
+  refresh: () => Promise<void>;
+}) {
+  const [release, setRelease] = useState<{ version: string; new_states: string[] } | null>(null);
+  const [section, setSection] = useState<"library" | "create">("library");
+  const [selected, setSelected] = useState(activeId);
+  const [state, setState] = useState<Animation>("idle");
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [candidate, setCandidate] = useState<Candidate | null>(null);
+  const [name, setName] = useState("");
+  const [customId, setCustomId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Partial<Record<Animation, DraftSheet>>>({});
+  const [busy, setBusy] = useState(false);
+  const [replaceTarget, setReplaceTarget] = useState("");
+  const [remove, setRemove] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [error, setError] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const sheetInputs = useRef<Partial<Record<Animation, HTMLInputElement | null>>>({});
+  const alive = useRef(true);
+  const id = installed.includes(selected) ? selected : activeId;
+  const packId = customId ?? slug(name);
+
+  useEffect(() => {
+    let active = true;
+    const check = () => void invoke<typeof release>("check_release")
+      .then((update) => { if (active) setRelease(update); }).catch(() => {});
+    check();
+    const timer = window.setInterval(check, 600_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      void invoke("discard_pet_preview").catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => {
+    if (section !== "library") return;
+    let active = true;
+    setSheet(null);
+    invoke<Sheet>("pet_preview", { state, candidate: !!candidate, id }).then((image) => {
+      if (active) setSheet(image);
+    }).catch((reason) => { if (active) setError(String(reason)); });
+    return () => { active = false; };
+  }, [id, state, candidate, section]);
+
+  function selectPet(next: string) {
+    setSelected(next);
+    setState("idle");
+    setError("");
+    setRemove(false);
+    setFeedback("");
+  }
+
+  async function operation(work: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setFeedback("");
+    try { await work(); }
+    catch (reason) { if (alive.current) setError(String(reason)); }
+    finally { if (alive.current) setBusy(false); }
+  }
+
+  function showCandidate(value: Candidate) {
+    setReplaceTarget("");
+    setCandidate(value);
+    setSheet(null);
+    setState("idle");
+    setRemove(false);
+    setSection("library");
+  }
+
+  function load(file: File) {
+    return operation(async () => {
+      if (file.size > archiveLimit) throw new Error("Pet archives must be at most 16 MiB.");
+      const bytes = await file.arrayBuffer();
+      if (!alive.current) return;
+      setCandidate(null);
+      const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+      showCandidate(await invoke<Candidate>("preview_archive", bytes, { headers: { "x-tanuki-extension": extension } }));
+    });
+  }
+
+  function updateDraft(state: Animation, values: Partial<DraftSheet>) {
+    setDraft((current) => ({ ...current, [state]: { ...sheetDefaults, ...current[state], ...values } }));
+  }
+
+  function create(event: FormEvent) {
+    event.preventDefault();
+    void operation(async () => {
+      const files = animations.flatMap((state) => {
+        const item = draft[state];
+        return item?.file ? [{ state, file: item.file, frames: item.frames, frame_ms: item.frame_ms }] : [];
+      });
+      if (!draft.idle?.file) throw new Error("Attach an idle PNG.");
+      if (files.some(({ file }) => file.size > sheetLimit)) throw new Error("Each PNG must be at most 8 MiB.");
+      const metadata = new TextEncoder().encode(JSON.stringify({
+        id: packId, name: name.trim(),
+        animations: files.map(({ state, file, frames, frame_ms }) => ({ state, frames, frame_ms, bytes: file.size })),
+      }));
+      const size = files.reduce((sum, { file }) => sum + file.size, 4 + metadata.length);
+      if (size > archiveLimit) throw new Error("The combined upload must be at most 16 MiB.");
+      const packet = new Uint8Array(size);
+      new DataView(packet.buffer).setUint32(0, metadata.length, true);
+      packet.set(metadata, 4);
+      let offset = 4 + metadata.length;
+      for (const { file } of files) {
+        packet.set(new Uint8Array(await file.arrayBuffer()), offset);
+        offset += file.size;
+      }
+      if (!alive.current) return;
+      showCandidate(await invoke<Candidate>("create_pet_pack", packet.buffer));
+    });
+  }
+
+  function animationFields(animation: Animation) {
+    const item: DraftSheet = draft[animation] ?? sheetDefaults;
+    return <fieldset className="pet-sheet" key={animation}>
+      <legend>{states[animation]}{animation === "idle" && " (required)"}</legend>
+      <div className="pet-file-field">
+        <span>PNG sheet</span>
+        <div className="pet-file-picker">
+          <input type="file" accept=".png,image/png" hidden disabled={busy}
+            ref={(input) => { sheetInputs.current[animation] = input; }}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) updateDraft(animation, { file });
+            }} />
+          <button type="button" disabled={busy}
+            aria-label={`${item.file ? "Replace" : "Choose"} PNG for ${states[animation]}`}
+            onClick={() => sheetInputs.current[animation]?.click()}>
+            {item.file ? "Replace PNG…" : "Choose PNG…"}
+          </button>
+          <span className={item.file ? "pet-file-name has-file" : "pet-file-name"}
+            title={item.file?.name} aria-live="polite">{item.file?.name ?? "No PNG selected"}</span>
+        </div>
+      </div>
+      <div className="fields">
+        <label>Frames<input type="number" min={1} max={64} required value={Number.isNaN(item.frames) ? "" : item.frames}
+          onChange={(event) => updateDraft(animation, { frames: event.currentTarget.valueAsNumber })} /></label>
+        <label>Time per frame (ms)<input type="number" min={16} max={5000} required
+          value={Number.isNaN(item.frame_ms) ? "" : item.frame_ms}
+          onChange={(event) => updateDraft(animation, { frame_ms: event.currentTarget.valueAsNumber })} /></label>
+      </div>
+      {item.file && animation !== "idle" && <button type="button" className="text-button" disabled={busy}
+        onClick={() => updateDraft(animation, { file: undefined, ...sheetDefaults })}>Clear sheet</button>}
+    </fieldset>;
+  }
+
+  return <div className="pets-page">
+    <header className="page-heading"><h1 tabIndex={-1}>Pets</h1></header>
+    {release && <section className="pet-card" role="status">
+      <strong>Tanuki {release.version} is available</strong>
+      {release.new_states.length > 0 && <p>New pet animations: {release.new_states.map((state) => state.replace(/_/g, " ")).join(", ")}.</p>}
+      <div className="actions"><button type="button" onClick={() => void operation(async () => {
+        await invoke("copy_text", { text: "https://github.com/gustawalk/tanuki/releases/latest" });
+        setFeedback("Release link copied.");
+      })}>Copy release link</button></div>
+    </section>}
+    <div className="settings-sections" role="group" aria-label="Pet sections">
+      <button type="button" aria-pressed={section === "library"} disabled={busy} onClick={() => setSection("library")}>My pets</button>
+      <button type="button" aria-pressed={section === "create"} disabled={busy} onClick={() => setSection("create")}>Create a pet</button>
+    </div>
+    <p role="status" className="muted">{busy ? "Working…" : feedback}</p>
+    {error && <p className="error" role="alert">{error}</p>}
+    {section === "library" ? <section className="pet-card">
+      <div className="row pet-card-heading">
+        <h2>{candidate ? "Import preview" : "Installed pets"}</h2>
+        <input ref={fileInput} type="file" accept=".pet,.zip" hidden aria-label="Pet archive"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void load(file);
+          }} />
+        <button type="button" disabled={busy} onClick={() => fileInput.current?.click()}>Import pack…</button>
+      </div>
+      {!candidate && <Select label="Pet pack" value={id} options={installed.map((value) => ({
+        value, label: value === "tanuki" ? "Tanuki (built in)" : value,
+      }))} onChange={selectPet} />}
+      <div className="pet-inspection">
+        <div className="pet-stage"><Sprite sheet={sheet} extent={112} /></div>
+        <div>
+          <h3>{candidate?.name ?? sheet?.name ?? id}</h3>
+          <p className="muted">{candidate ? candidate.id : id === activeId ? "On your desktop" : "Installed"}</p>
+          <Select label="Preview animation" value={state} options={stateOptions} onChange={setState} />
+          {sheet?.fallback && <p className="muted">This pack uses Idle for this state.</p>}
+        </div>
+      </div>
+      {candidate && installed.some((id) => id !== "tanuki") && <div className="pet-remove">
+        <Select label="Replace an installed pet" value={replaceTarget} placeholder="Choose a custom pet"
+          options={installed.filter((id) => id !== "tanuki").map((value) => ({ value, label: value }))}
+          onChange={setReplaceTarget} />
+        {replaceTarget && <p className="muted">This overwrites {replaceTarget} with the previewed pack.</p>}
+        <button type="button" disabled={busy || !sheet || !replaceTarget} onClick={() => void operation(async () => {
+          await invoke("replace_pet", { id: candidate.id, target: replaceTarget });
+          setSelected(replaceTarget);
+          setState("idle");
+          setCandidate(null);
+          await refresh();
+          setFeedback("Pet pack replaced.");
+        })}>Replace pet</button>
+      </div>}
+      <div className="actions">
+        {candidate ? <>
+          <button type="button" className="primary" disabled={busy || !sheet} onClick={() => void operation(async () => {
+            await invoke("install_pet", { id: candidate.id });
+            setSelected(candidate.id);
+            setState("idle");
+            setCandidate(null);
+            await refresh();
+            setFeedback(candidate.name + " installed.");
+          })}>Install pack</button>
+          <button type="button" disabled={busy} onClick={() => void operation(async () => {
+            await invoke("discard_pet_preview");
+            setCandidate(null);
+            setState("idle");
+          })}>Cancel preview</button>
+        </> : <>
+          <button type="button" className="primary" disabled={busy || id === activeId || !sheet} onClick={() => void operation(async () => {
+            await invoke("activate_pet", { id });
+            await refresh();
+            setFeedback((sheet?.name ?? id) + " is now on your desktop.");
+          })}>{id === activeId ? "Active pet" : "Use this pet"}</button>
+          {id !== "tanuki" && id !== activeId && <button type="button" disabled={busy}
+            onClick={() => setRemove(true)}>Remove pack…</button>}
+        </>}
+      </div>
+      {remove && !candidate && id !== activeId && <div className="pet-remove">
+        <p>Remove {sheet?.name ?? id} from Tanuki?</p>
+        <div className="actions">
+          <button type="button" disabled={busy} onClick={() => void operation(async () => {
+            await invoke("remove_pet", { id });
+            selectPet(activeId);
+            await refresh();
+            setFeedback("Pet pack removed.");
+          })}>Confirm removal</button>
+          <button type="button" onClick={() => setRemove(false)}>Keep pack</button>
+        </div>
+      </div>}
+    </section> : <>
+      <section className="pet-card">
+        <div className="row pet-card-heading">
+          <h2>Starter prompt</h2>
+          <button type="button" disabled={busy} onClick={() => void operation(async () => {
+            await invoke("copy_text", { text: starterPrompt });
+            setFeedback("Starter prompt copied.");
+          })}>Copy prompt</button>
+        </div>
+        <p className="muted">Use this prompt to request matching sprite sheets or a complete Tanuki pack.</p>
+        <details><summary>Read the full prompt</summary><pre className="pet-prompt" tabIndex={0}>{starterPrompt}</pre></details>
+      </section>
+      <form className="pet-card" onSubmit={create}>
+        <h2>Build a pack from PNG sheets</h2>
+        <p className="muted">Upload a single horizontal strip per animation. The preview checks the files before installation.</p>
+        <div className="fields">
+          <label>Pet name<input required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder="River Tanuki" /></label>
+          <label>Pack ID<input required maxLength={48} pattern="[a-z][a-z0-9\-]*" value={packId}
+            onChange={(event) => setCustomId(event.target.value)} placeholder="river-tanuki" /></label>
+        </div>
+        {animationFields("idle")}
+        <details className="pet-optional"><summary>Optional animations</summary>
+          {animations.slice(1).map(animationFields)}
+        </details>
+        <div className="actions"><button className="primary" type="submit" disabled={busy}>Preview new pack</button></div>
+      </form>
+    </>}
+  </div>;
+}

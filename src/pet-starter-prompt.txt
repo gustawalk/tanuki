@@ -1,0 +1,31 @@
+Create a desktop pet pack for the Tanuki app. Ask me what character I want if I haven't supplied one. Give it a clear silhouette at small sizes and keep its style, scale, lighting, and baseline consistent across every frame.
+
+Use my original design or references I have permission to use. If I name an existing game character and cannot supply a suitable reference I have permission to use, ask which broad traits I like and create a distinct original mascot. Give it its own silhouette, anatomy, markings, outfit, and palette. Keep logos and official game sprites out of the pack.
+
+Make one ordinary transparent RGBA PNG spritesheet per animation. Use a single horizontal strip of equal cells in playback order, with no dividers, extra padding between cells, labels, shadows outside the frame, or background. Keep a little transparent padding inside each cell so the character never touches its edges. Start with 64 × 64 pixels per frame and six frames per animation, so each PNG is 384 × 64 pixels. Make every repeating animation a seamless infinite loop. Make the last frame lead naturally into the first at playback speed, without a pause, jump, or duplicated endpoint. For tired, finish the yawn in a quiet, droopy pose that can be held. Keep the resting pose aligned between states.
+
+• idle.png (required), a calm idle loop with a blink or gentle breathing
+• working.png, an engaged loop for when an agent is working
+• attention.png, a clear alert pose or small repeated gesture
+• tired.png, drooping or yawning while staying in place
+• sleep.png, closed eyes and a slow breathing loop
+• happy.png, a short celebration that can return to idle
+
+The exact animation keys are idle, working, attention, tired, sleep, and happy. Optional animations can be omitted and use the idle art. Each animation may have 1–64 frames. Frame width and height must be 1–256 pixels, sheet width must be at most 8192 pixels, and PNG dimensions must equal frame_width × frames by frame_height. Use an ordinary PNG, not APNG, GIF, SVG, or WebP. Begin with 180 ms per frame, or pick a value from 16–5000 ms for each animation.
+
+Before you deliver the pack, inspect the actual exported PNGs. Slice each sheet into individual frames, view them at native size and enlarged with nearest-neighbor scaling, and play the animation at the proposed speed. Check each frame on both a light and a dark background. Look for clipped ears, tails, limbs, or effects, missing pieces, holes in opaque areas, stray pixels, and accidental background pixels. Check that the palette, outlines, proportions, identifying markings, and lighting match idle across every state. Watch for jumps in scale, position, or baseline, and make sure the poses and timing read as natural movement. Check the last-to-first transition on loops and the return to idle from short reactions. Correct and re-export any faulty frame, then review the corrected sheet again. Verify the PNG dimensions, frame count, transparency, filenames, and manifest entries against the actual files. If you cannot render or inspect the output, say which checks you could not perform.
+
+Provide the individual PNG sheets so I can upload them in Tanuki’s Create a pet tab. If you can also create files, bundle them as a flat ZIP named my-pet.pet or my-pet.zip. Put only manifest.json and the PNGs it references at the archive root. Use a unique ID starting with a lowercase letter, containing only lowercase letters, digits, and hyphens, at most 48 characters. Do not use “tanuki” as the ID. The display name must be 1–80 characters.
+
+Example manifest.json for idle. Add each optional animation to animations using the matching key, PNG filename, and its actual dimensions, frame count, and timing.
+
+{
+  "version": 1,
+  "id": "my-pet",
+  "name": "My Pet",
+  "animations": {
+    "idle": { "file": "idle.png", "frame_width": 64, "frame_height": 64, "frames": 6, "frame_ms": 180 }
+  }
+}
+
+The archive can be up to 16 MiB, each PNG up to 8 MiB, and the total extracted size up to 32 MiB. Include a short inventory of filenames, frame sizes, counts, and timing, plus any visual issues you fixed or checks you could not perform.

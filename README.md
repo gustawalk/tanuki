@@ -1,0 +1,94 @@
+# Tanuki
+
+Tanuki is a Hyprland desktop familiar with a keyboard-first command palette and an inbox for Codex, Claude Code, timers, and reminders.
+
+## Install or build
+
+Install the Debian package to add `tanuki` to your PATH and **Tanuki** to the desktop launcher. On other supported Linux distributions, make the AppImage executable and run it.
+
+From this checkout, install Rust, Bun, curl, the Tauri v2 Linux build dependencies, and GTK 3 Layer Shell 0.6 or later. The GTK development packages are `libgtk-layer-shell-dev` on Debian-family distributions, `gtk-layer-shell-devel` on Fedora, and `gtk-layer-shell` on Arch.
+
+```sh
+bun install --frozen-lockfile
+bun run tauri dev
+bun run build:linux
+cargo test --workspace --manifest-path src-tauri/Cargo.toml
+```
+
+Building packages also needs Ayatana AppIndicator development files (such as `libayatana-appindicator3-dev` on Debian and `libayatana-appindicator-gtk3-devel` on Fedora).
+
+Builds write packages under `src-tauri/target/release/bundle/`. For Tauri dependencies, see the [Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
+
+## Hyprland shortcut
+
+For a Lua configuration, add the following to your Hyprland config.
+
+```lua
+hl.bind("SUPER + SHIFT + T", hl.dsp.exec_cmd("tanuki palette"))
+```
+
+For a Hyprlang configuration, use the corresponding bind line.
+
+```ini
+bind = SUPER SHIFT, T, exec, tanuki palette
+```
+
+Tanuki starts in the system tray. Its menu opens Settings, shows or hides the pet, and quits Tanuki. Choose a theme and tray icon under Settings → Appearance. See more shows the full icon gallery. Configure a StatusNotifier tray in your Hyprland bar, such as Waybar’s `tray` module. Running Tanuki again keeps the existing instance.
+
+The shortcut starts Tanuki if needed. Use Escape to dismiss the palette while leaving Tanuki running. Drag the pet to reposition it or move it to another monitor. Right-click the pet for Settings, Hide pet, and Quit Tanuki. Open the Commands tab from Settings to use the command palette. Settings lets you choose an output, change size and speed, and enable click-through. Use the shortcut to get back to settings while the pet is hidden or click-through is active. Use `tanuki --background` for session startup with the palette closed. See [Hyprland binds](https://wiki.hypr.land/configuring/core/binds/).
+
+After three idle minutes, the pet yawns and looks tired. After five idle minutes, it falls asleep. Click the pet to wake it. Settings → Pet controls size, animation speed, the fixed or randomized time before the pet gets tired, and how long it stays tired before sleeping. You can also turn off idle sleep, wake the pet on hover, or mute the yawn. The yawn plays through PipeWire or PulseAudio when available.
+
+## Commands and agent setup
+
+Hover over the pet, click the command field, then type a command like `cpf` and press Enter. Press Tab to complete a suggested command, or Escape to dismiss the field. Generators such as CPF and CNPJ display formatted values and copy the raw digits. Commands such as `pick tea | coffee` and `say code` show their replies in the speech bubble. All five topics retrieve live content. Code, focus, breaks, and nature use relevant English Wikipedia articles. The jokes topic uses JokeAPI for short programming jokes and puns. Run `say` without a topic to rotate through them. Wikipedia responses name the article in the speech bubble and include a source link in **Advanced**.
+
+In the palette, run `/help` to see every command. Use the arrow keys to navigate suggestions, Tab to complete a name, and Enter to run. `/json` formats the clipboard when called without an argument. The result's **Copy** button copies the output. Use `/note` to see numbered notes and `/note-remove 2` to remove note #2. Register custom commands in Settings, for example name `dev-cpf`, executable `dev`, and argument array `["cpf"]`. Typed arguments follow the registered arguments and support shell-style quoting. Tanuki launches the executable directly and caps its combined output at 64 KiB.
+
+Tanuki announces agent updates, timer completions, and reminders in its speech balloon using several phrasings. Settings → Notifications shows when the last Codex event arrived. The test message and agent alerts use the balloon when Show Pet is enabled, with desktop notifications as a fallback when the pet is hidden. Agent completions also appear in the Inbox.
+
+- **Codex**. Merge [hooks/codex.json](hooks/codex.json) into `${CODEX_HOME:-~/.codex}/hooks.json`. Review and trust the definitions in Codex's `/hooks` interface. See [Codex hooks](https://learn.chatgpt.com/docs/hooks).
+- **Claude Code**. Merge [hooks/claude.json](hooks/claude.json) into `~/.claude/settings.json`. Inspect enabled hooks with `/hooks`. See [Claude Code hooks](https://code.claude.com/docs/en/hooks).
+
+Preserve any existing hook entries when merging. Use an absolute executable path in the snippets if the agents launch with a different PATH. Hooks exit quietly when Tanuki is closed. Review and answer permission prompts in the originating terminal.
+
+```sh
+tanuki emit task-succeeded --source build --session local-build
+```
+
+Scripts can emit `session-start`, `session-end`, `prompt-submitted`, `tool-completed`, `turn-completed`, and `task-succeeded`. The CLI attaches the current directory as the project. Tanuki records `Stop` as **Turn completed**. The inbox, notes, deadlines, and recent session metadata live in your local application data directory. Hooks send project, session, event, and tool identifiers through a private Unix socket. Prompts, transcripts, and tool arguments stay in the agent.
+
+## Advanced speech
+
+Open **Advanced** in the sidebar to enable idle facts, set a time range, and choose topics. Idle facts and casual work speech default to a randomized interval of five to ten minutes. Tanuki looks for specific details in the body of English Wikipedia articles and skips lookups that cannot find a suitable sentence. Use `/fact <topic>` for an on-demand lookup. The Advanced page also controls agent event balloons, work phrases, and responses to pokes.
+
+## Pet packs
+
+Open **Pets → Create a pet** for a copyable starter prompt and a builder that turns individual PNG sheets into a pack. **My pets** lets you import packs, preview any animation, switch your active pet, and remove unused custom packs.
+
+To assemble a pack by hand, create a ZIP archive with a `.pet` or `.zip` extension and put `manifest.json` and the sheets at its root. This minimal manifest describes a four-frame, 192 × 40 PNG.
+
+```json
+{
+  "version": 1,
+  "id": "river-tanuki",
+  "name": "River Tanuki",
+  "animations": {
+    "idle": {
+      "file": "idle.png",
+      "frame_width": 48,
+      "frame_height": 40,
+      "frames": 4,
+      "frame_ms": 200
+    }
+  }
+}
+```
+
+Optional animation names are `working`, `attention`, `tired`, `sleep`, and `happy`. Missing optional animations use idle. Frame dimensions range from 1 to 256 logical source pixels, frame counts from 1 to 64, sheet widths up to 8192 pixels, and frame timing from 16 to 5000 ms. Archives may occupy up to 16 MiB, with up to 8 MiB per PNG and 32 MiB total when extracted. Version 1 packs contain the manifest and ordinary PNG assets. Choose **Import pack…** in **Pets**, review the animations, and install the pack. Select **Use this pet** to put it on your desktop.
+
+When asking an AI for pet sprites, request a seamless infinite loop for repeating states. Preview the last-to-first transition at playback speed. Make the tired animation end in a resting pose because Tanuki plays it once per tired period, then holds that frame.
+
+To replace a custom pet, preview an archive or build a pack from PNG sheets, choose the existing pack under **Replace an installed pet**, and click **Replace pet**. Tanuki keeps the installed ID and immediately refreshes the desktop pet if it is active.
+
+Push a version tag such as `v0.1.0` to build and publish the Linux AppImage and Debian package. The tag must match the Tauri and Cargo versions. A manually dispatched run builds the artifacts for testing. Pets checks GitHub Releases when opened and periodically while open. New animation states are listed in the update notice. Install the new AppImage or Debian package from the release page.
