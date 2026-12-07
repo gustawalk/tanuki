@@ -14,7 +14,6 @@ use model::{
 use overlay::{Action, MonitorInfo, Overlay};
 use serde::{Deserialize, Serialize};
 use std::{
-    io::Write,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -116,7 +115,6 @@ struct SettingsForm {
     speed: f64,
     click_through: bool,
     hidden: bool,
-    idle_sound: bool,
     idle_behavior: IdleBehavior,
     theme: Theme,
     tray_icon: Option<TrayIconStyle>,
@@ -151,7 +149,6 @@ fn save_settings(data: State<'_, Managed>, form: SettingsForm) -> Result<(), Str
     settings.speed = form.speed;
     settings.click_through = form.click_through;
     settings.hidden = form.hidden;
-    settings.idle_sound = form.idle_sound;
     settings.idle_behavior = form.idle_behavior;
     settings.theme = form.theme;
     settings.tray_icon = form.tray_icon;
@@ -829,32 +826,6 @@ fn activity_message(event: &Event) -> Option<(String, String)> {
     Some((title, project))
 }
 
-fn play_yawn() {
-    tauri::async_runtime::spawn_blocking(|| {
-        let Ok(mut sound) = tempfile::Builder::new().suffix(".wav").tempfile() else {
-            return;
-        };
-        if sound
-            .write_all(include_bytes!("../assets/yawn.wav"))
-            .is_err()
-        {
-            return;
-        }
-        for executable in ["pw-play", "paplay"] {
-            let command = tanuki_command::CustomCommand {
-                name: "idle-yawn".into(),
-                executable: executable.into(),
-                args: vec![sound.path().to_string_lossy().into_owned()],
-                timeout_ms: 2500,
-                auto_copy: false,
-            };
-            if run_custom(&command, &[]).is_ok() {
-                break;
-            }
-        }
-    });
-}
-
 async fn desktop_notification(title: String, body: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
@@ -1086,7 +1057,6 @@ fn run_overlay(
             yawned = false;
         }
         let should_yawn = ambient == Ambient::Tired && !saved.settings.asleep && !yawned;
-        let idle_sound = saved.settings.idle_sound;
         let signals = Signals {
             attention: false,
             working: working || quick_in_flight,
@@ -1182,9 +1152,6 @@ fn run_overlay(
         if should_yawn && overlay.is_visible() {
             yawned = true;
             announcement = Some("Yaaawn…".into());
-            if idle_sound {
-                play_yawn();
-            }
         }
         if before != (settings.monitor.clone(), settings.x, settings.y) {
             next.get_or_insert_with(|| data.store.saved.clone())

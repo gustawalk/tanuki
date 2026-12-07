@@ -50,7 +50,7 @@ type CommandResult = { text: string; clipboard: string | null; copied: boolean }
 type Settings = {
   monitor: string; x: number; y: number; size: number; speed: number; click_through: boolean;
   chatter: Chatter;
-  hidden: boolean; asleep: boolean; idle_sound: boolean; idle_behavior: IdleBehavior; theme: Theme; pet: string; tray_icon: TrayIcon | null; commands: CustomCommand[];
+  hidden: boolean; asleep: boolean; idle_behavior: IdleBehavior; theme: Theme; pet: string; tray_icon: TrayIcon | null; commands: CustomCommand[];
 };
 type Notice = { id: number; title: string; detail: string; at: number; read: boolean };
 type View = {
@@ -499,8 +499,6 @@ function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => 
         </label>
         <p className="muted" id="sleep-delay-help">Once Tanuki gets tired, it waits this many seconds before falling asleep.</p>
         <div className="fields">
-          <label className="check"><input type="checkbox" checked={form.idle_sound}
-            onChange={(event) => patch("idle_sound", event.target.checked)} /> Play idle yawn</label>
           <label className="check"><input type="checkbox" checked={form.idle_behavior.wake_on_hover}
             onChange={(event) => patchIdle({ wake_on_hover: event.target.checked })} /> Wake on hover</label>
         </div>
