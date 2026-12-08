@@ -1,5 +1,11 @@
 # Tanuki changelog
 
+## [0.2.2]
+
+### Fixes
+
+- The pet starter prompt now requires every frame to stay inside its own cell, preventing detached fragments and neighbouring-frame bleed in generated sheets.
+
 ## [0.2.1]
 
 ### Fixes
