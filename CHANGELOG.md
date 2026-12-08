@@ -1,5 +1,13 @@
 # Tanuki changelog
 
+## [0.2.1]
+
+### Fixes
+
+- Speech balloons no longer stay up indefinitely while the pointer hovers over the pet.
+- After the base display time, a queued timer, reminder, or agent message replaces the balloon even while hovered.
+- Hovering still pauses a balloon briefly as a grace period for finishing the message.
+
 ## [0.2.0]
 
 ### App and updates
