@@ -12,16 +12,10 @@ use tanuki_pet::{DEFAULT_ID, Pet};
 
 pub const DEFAULT_PET: &[u8] = include_bytes!("../assets/default.pet");
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrayIconStyle {
     #[default]
-    #[serde(
-        alias = "idle",
-        alias = "working",
-        alias = "attention",
-        alias = "hidden"
-    )]
     Tanuki,
     Cat,
     Moon,
@@ -42,7 +36,34 @@ pub enum TrayIconStyle {
     Acorn,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
+impl<'de> Deserialize<'de> for TrayIconStyle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Tolerate icons written by newer versions so a downgrade does not stop
+        // Tanuki from starting with an otherwise readable config.
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "cat" => Self::Cat,
+            "moon" => Self::Moon,
+            "terminal" => Self::Terminal,
+            "fox" => Self::Fox,
+            "leaf" => Self::Leaf,
+            "star" => Self::Star,
+            "frog" => Self::Frog,
+            "cloud" => Self::Cloud,
+            "mushroom" => Self::Mushroom,
+            "coffee" => Self::Coffee,
+            "candle" => Self::Candle,
+            "planet" => Self::Planet,
+            "flower" => Self::Flower,
+            "paw" => Self::Paw,
+            "ghost" => Self::Ghost,
+            "heart" => Self::Heart,
+            "acorn" => Self::Acorn,
+            _ => Self::Tanuki,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(i32)]
 pub enum Theme {
@@ -51,6 +72,17 @@ pub enum Theme {
     Slate,
     Dusk,
     Paper,
+}
+
+impl<'de> Deserialize<'de> for Theme {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "slate" => Self::Slate,
+            "dusk" => Self::Dusk,
+            "paper" => Self::Paper,
+            _ => Self::Forest,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
@@ -532,8 +564,18 @@ impl Store {
         fs::DirBuilder::new()
             .recursive(true)
             .create(root.join("pets"))?;
-        let mut saved: Saved = match fs::read(root.join("state.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
+        let state = root.join("state.json");
+        let mut saved: Saved = match fs::read(&state) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    eprintln!("tanuki: ignoring unreadable {}: {error}", state.display());
+                    if let Err(error) = fs::rename(&state, root.join("state.json.invalid")) {
+                        eprintln!("tanuki: could not back up the unreadable state: {error}");
+                    }
+                    Saved::default()
+                }
+            },
             Err(error) if error.kind() == io::ErrorKind::NotFound => Saved::default(),
             Err(error) => return Err(error.into()),
         };
@@ -648,6 +690,29 @@ mod tests {
         );
         chatter.fact_interval.min_seconds = 299;
         assert!(chatter.validate().is_err());
+    }
+
+    #[test]
+    fn unknown_saved_enum_values_fall_back_instead_of_failing() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"tray_icon":"future-icon","theme":"future-theme"}"#).unwrap();
+        assert_eq!(settings.tray_icon, Some(TrayIconStyle::Tanuki));
+        assert_eq!(settings.theme, Theme::Forest);
+        assert_eq!(
+            serde_json::from_str::<TrayIconStyle>(r#""paw""#).unwrap(),
+            TrayIconStyle::Paw
+        );
+    }
+
+    #[test]
+    fn unreadable_state_is_backed_up_and_replaced_with_defaults() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state.json");
+        fs::write(&state, b"{").unwrap();
+        let store = Store::load(directory.path().into()).unwrap();
+        assert_eq!(store.saved.settings.theme, Theme::Forest);
+        assert!(directory.path().join("state.json.invalid").exists());
+        assert!(!state.exists());
     }
 
     #[test]

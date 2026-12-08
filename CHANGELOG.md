@@ -7,6 +7,8 @@
 - Speech balloons no longer stay up indefinitely while the pointer hovers over the pet.
 - After the base display time, a queued timer, reminder, or agent message replaces the balloon even while hovered.
 - Hovering still pauses a balloon briefly as a grace period for finishing the message.
+- Unknown theme or tray icon names from a newer version no longer prevent Tanuki from starting.
+- An unreadable `state.json` is backed up and replaced with defaults instead of blocking startup.
 
 ## [0.2.0]
 
