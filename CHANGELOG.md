@@ -9,6 +9,8 @@
 - Hovering still pauses a balloon briefly as a grace period for finishing the message.
 - Unknown theme or tray icon names from a newer version no longer prevent Tanuki from starting.
 - An unreadable `state.json` is backed up and replaced with defaults instead of blocking startup.
+- AppImage content lookups no longer inherit bundled libraries that broke the system `curl`.
+- Aligned the pet size and animation speed fields in Settings.
 
 ## [0.2.0]
 

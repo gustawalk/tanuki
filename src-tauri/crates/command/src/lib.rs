@@ -628,7 +628,14 @@ const MAX_OUTPUT: usize = 64 * 1024;
 
 pub fn run_custom(command: &CustomCommand, args: &[String]) -> Result<String, String> {
     validate_custom(std::slice::from_ref(command))?;
+    // AppImage launchers point LD_LIBRARY_PATH at bundled libraries. Passing
+    // that through makes system tools such as curl load incompatible copies
+    // (for example an older libnghttp2), so let child processes use the host
+    // libraries they were built against.
     let mut child = Command::new(&command.executable)
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LD_PRELOAD")
+        .env_remove("LD_AUDIT")
         .args(&command.args)
         .args(args)
         .stdin(Stdio::null())
