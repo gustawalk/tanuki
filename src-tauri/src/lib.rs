@@ -1110,9 +1110,10 @@ fn run_overlay(
             tray.update(saved.settings.tray_icon, saved.settings.hidden);
         }
         let now = Instant::now();
+        let queued_message = speech.has_pending();
         if balloon
             .as_mut()
-            .is_some_and(|line| !line.advance(now, overlay.holding_balloon()))
+            .is_some_and(|line| !line.advance(now, overlay.holding_balloon(), queued_message))
         {
             balloon = None;
         }
