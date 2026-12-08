@@ -1,21 +1,35 @@
 # Tanuki changelog
 
-## Unreleased
+## [0.2.0]
 
 ### App and updates
 
-- Tanuki announces available updates and points to the **App** tab.
-- Review patch notes before updating.
+- Added the **App** tab with the installed version, formatted release notes, update checks, and download progress.
+- Tanuki announces available updates with the pet's attention animation and points to the **App** tab.
+- AppImage updates are downloaded, verified, and installed in place.
+- Debian packages download and install through PolicyKit (`pkexec` with `apt-get` or `dpkg`), then Tanuki restarts.
+- The release workflow builds notes from this changelog and publishes the Debian package URL in the updater manifest.
 
 ### Desktop pet
 
-- Added click reactions, occasional play animations, and animated Zzz for sleep.
-- Added a size multiplier and a quick action to flip the sprite.
+- Added click reactions, occasional play animations, and an animated Zzz while sleeping.
+- Added drowsy idle after the yawn and rotating sleep variants.
+- Added a size multiplier, horizontal sprite flip, and a right-click flip action.
+- Added planet, flower, paw, ghost, heart, and acorn tray icons, and refreshed the existing icons and default pet.
 
 ### Commands and agents
 
-- Added `cep PR` and support for other Brazilian state abbreviations.
-- Agent completion balloons can include the project folder, session title, and a short reply preview.
+- Added `/cep` with Brazilian state abbreviations, prefixes, and formatted or raw output.
+- `/cpf`, `/cnpj`, and `/cep` now share the `--formatted` and `--raw` options.
+- Added Codex and Claude Code hook setup from **Settings** and **Advanced**.
+- Agent notifications can show the project folder, session name, and a short final reply preview.
+- Duplicate turn metadata is combined and late tool events no longer reopen a completed turn.
+- Added a configurable balloon duration and occasional idle phrases.
+
+### Pet packs
+
+- Added the `idle_tired`, `sleep-1`, `petting`, `play-1`, and `play-2` animation states.
+- Updated the starter prompt and documentation for the new states.
 
 ## [0.1.0]
 
