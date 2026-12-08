@@ -43,11 +43,20 @@ pub const CATALOG: &[Entry] = entries![
         "/agents",
         "Show tracked Codex and Claude Code sessions"
     ),
-    ("cpf", "/cpf", "Generate a numeric CPF sample for testing"),
+    (
+        "cpf",
+        "/cpf [--formatted | --raw]",
+        "Generate a CPF sample for testing"
+    ),
     (
         "cnpj",
-        "/cnpj",
-        "Generate a numeric CNPJ sample for testing"
+        "/cnpj [--formatted | --raw]",
+        "Generate a CNPJ sample for testing"
+    ),
+    (
+        "cep",
+        "/cep [UF] [--formatted | --raw] [--prefix digits]",
+        "Find a random postal address by state, e.g. /cep PR"
     ),
     ("uuid", "/uuid", "Generate a version 4 UUID"),
     (
@@ -106,7 +115,41 @@ pub const CATALOG: &[Entry] = entries![
     ),
 ];
 
+pub const CEP_STATES: &[(&str, &str)] = &[
+    ("AC", "Rio%20Branco"),
+    ("AL", "Macei%C3%B3"),
+    ("AP", "Macap%C3%A1"),
+    ("AM", "Manaus"),
+    ("BA", "Salvador"),
+    ("CE", "Fortaleza"),
+    ("DF", "Bras%C3%ADlia"),
+    ("ES", "Vit%C3%B3ria"),
+    ("GO", "Goi%C3%A2nia"),
+    ("MA", "S%C3%A3o%20Lu%C3%ADs"),
+    ("MT", "Cuiab%C3%A1"),
+    ("MS", "Campo%20Grande"),
+    ("MG", "Belo%20Horizonte"),
+    ("PA", "Bel%C3%A9m"),
+    ("PB", "Jo%C3%A3o%20Pessoa"),
+    ("PR", "Curitiba"),
+    ("PE", "Recife"),
+    ("PI", "Teresina"),
+    ("RJ", "Rio%20de%20Janeiro"),
+    ("RN", "Natal"),
+    ("RS", "Porto%20Alegre"),
+    ("RO", "Porto%20Velho"),
+    ("RR", "Boa%20Vista"),
+    ("SC", "Florian%C3%B3polis"),
+    ("SP", "S%C3%A3o%20Paulo"),
+    ("SE", "Aracaju"),
+    ("TO", "Palmas"),
+];
+
 pub enum Request {
+    Cep {
+        state: Option<&'static str>,
+        prefix: Option<String>,
+    },
     Text(String),
     Agents,
     Say(Option<usize>),
@@ -235,14 +278,7 @@ pub fn evaluate(
             no_args()?;
             return Ok(Request::Agents);
         }
-        "cpf" => {
-            no_args()?;
-            sample_id(false, &mut OsRng)
-        }
-        "cnpj" => {
-            no_args()?;
-            sample_id(true, &mut OsRng)
-        }
+        "cpf" | "cnpj" | "cep" => return sample_document(name, tail, &mut OsRng),
         "uuid" => {
             no_args()?;
             uuid::Uuid::new_v4().to_string()
@@ -378,6 +414,61 @@ fn number(input: &str, default: usize, min: usize, max: usize) -> Result<usize, 
         .ok()
         .filter(|value| (min..=max).contains(value))
         .ok_or_else(|| format!("Enter a number from {min} to {max}"))
+}
+
+fn sample_document(name: &str, args: &str, rng: &mut impl Rng) -> Result<Request, String> {
+    let mut args = args.split_whitespace();
+    let mut prefix = None;
+    let mut format_seen = false;
+    let mut state = None;
+    while let Some(flag) = args.next() {
+        match flag {
+            "--raw" | "--formatted" if !format_seen => format_seen = true,
+            "--prefix" if name == "cep" && prefix.is_none() => {
+                prefix = Some(
+                    args.next()
+                        .filter(|value| {
+                            (1..=7).contains(&value.len())
+                                && value.bytes().all(|byte| byte.is_ascii_digit())
+                        })
+                        .ok_or(
+                            "Use --prefix with 1 to 7 digits, for example /cep --prefix 01310.",
+                        )?,
+                );
+            }
+            value if name == "cep" && !value.starts_with('-') && state.is_none() => {
+                state = CEP_STATES
+                    .iter()
+                    .map(|(uf, _)| *uf)
+                    .find(|uf| uf.eq_ignore_ascii_case(value));
+                if state.is_none() {
+                    return Err(format!(
+                        "Unknown Brazilian state {value}. Use a two-letter abbreviation, for example /cep PR."
+                    ));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "Unexpected option {flag}. Run /help {name} for valid options."
+                ));
+            }
+        }
+    }
+    if name != "cep" {
+        return Ok(Request::Text(sample_id(name == "cnpj", rng)));
+    }
+    // Keep the existing prefix-only mode for synthetic test data.
+    if let (None, Some(prefix)) = (state, prefix) {
+        let mut cep = prefix.to_owned();
+        while cep.len() < 8 {
+            cep.push(char::from(b'0' + rng.gen_range(0..10)));
+        }
+        return Ok(Request::Text(cep));
+    }
+    Ok(Request::Cep {
+        state,
+        prefix: prefix.map(str::to_owned),
+    })
 }
 
 fn sample_id(cnpj: bool, rng: &mut impl Rng) -> String {

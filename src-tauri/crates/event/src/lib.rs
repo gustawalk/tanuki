@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs,
+    io::{Read, Seek, SeekFrom},
+    path::PathBuf,
     str::FromStr,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -63,6 +65,12 @@ pub struct Event {
     pub tool: Option<String>,
     pub tool_id: Option<String>,
     pub process: Option<Process>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 impl Event {
@@ -78,6 +86,19 @@ impl Event {
             && self.project.as_ref().is_none_or(|s| clean(s, 1024))
             && self.tool.as_ref().is_none_or(|s| clean(s, 128))
             && self.tool_id.as_ref().is_none_or(|s| clean(s, 256))
+            && self
+                .session_title
+                .as_ref()
+                .is_none_or(|s| clean(s, 320) && !s.chars().any(direction_override))
+            && self
+                .turn_id
+                .as_ref()
+                .is_none_or(|s| !s.is_empty() && clean(s, 256))
+            && self.reply_preview.as_ref().is_none_or(|s| {
+                matches!(self.kind, Kind::TurnCompleted | Kind::TaskSucceeded)
+                    && clean(s, 960)
+                    && !s.chars().any(direction_override)
+            })
     }
 }
 
@@ -121,6 +142,23 @@ impl Packet {
     }
 }
 
+fn direction_override(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn short_reply(reply: &str) -> Option<String> {
+    let plain = reply.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = plain
+        .chars()
+        .filter(|c| !c.is_control() && !direction_override(*c) && !matches!(c, '*' | '`'));
+    let mut preview: String = chars.by_ref().take(220).collect();
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    let preview = preview.trim().trim_start_matches('#').trim();
+    (!preview.is_empty()).then(|| preview.to_owned())
+}
+
 #[derive(Deserialize)]
 struct HookInput {
     hook_event_name: String,
@@ -128,6 +166,43 @@ struct HookInput {
     cwd: Option<String>,
     tool_name: Option<String>,
     tool_use_id: Option<String>,
+    last_assistant_message: Option<String>,
+    session_title: Option<String>,
+    turn_id: Option<String>,
+    prompt: Option<String>,
+}
+
+fn brief_title(title: &str) -> Option<String> {
+    let title: String = title
+        .split_whitespace()
+        .flat_map(|word| word.chars().chain(std::iter::once(' ')))
+        .filter(|c| !c.is_control() && !direction_override(*c))
+        .take(78)
+        .collect();
+    let title = title.trim();
+    (!title.is_empty()).then(|| title.to_owned())
+}
+
+fn codex_title(session: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Row {
+        id: String,
+        thread_name: String,
+    }
+
+    let root = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))?;
+    let mut index = fs::File::open(root.join("session_index.jsonl")).ok()?;
+    const LIMIT: u64 = 1024 * 1024;
+    let start = index.metadata().ok()?.len().saturating_sub(LIMIT);
+    index.seek(SeekFrom::Start(start)).ok()?;
+    let mut data = Vec::new();
+    index.take(LIMIT).read_to_end(&mut data).ok()?;
+    data.rsplit(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Row>(line).ok())
+        .find(|row| row.id == session)
+        .and_then(|row| brief_title(&row.thread_name))
 }
 
 pub fn normalize_hook(source: &str, bytes: &[u8]) -> Option<Event> {
@@ -144,6 +219,20 @@ pub fn normalize_hook(source: &str, bytes: &[u8]) -> Option<Event> {
         _ => return None,
     };
     let tool_event = kind == Kind::ToolCompleted;
+    let session_title = input
+        .session_title
+        .as_deref()
+        .and_then(brief_title)
+        .or_else(|| {
+            (source == "codex" && kind == Kind::TurnCompleted)
+                .then(|| codex_title(&input.session_id))
+                .flatten()
+        })
+        .or_else(|| {
+            (kind == Kind::PromptSubmitted)
+                .then(|| input.prompt.as_deref().and_then(brief_title))
+                .flatten()
+        });
     let event = Event {
         source: source.into(),
         session: input.session_id,
@@ -156,6 +245,16 @@ pub fn normalize_hook(source: &str, bytes: &[u8]) -> Option<Event> {
             .tool_use_id
             .filter(|value| tool_event && clean(value, 256)),
         process: agent_process(source),
+        session_title,
+        turn_id: input.turn_id.filter(|id| !id.is_empty() && clean(id, 256)),
+        reply_preview: if kind == Kind::TurnCompleted {
+            input
+                .last_assistant_message
+                .as_deref()
+                .and_then(short_reply)
+        } else {
+            None
+        },
     };
     event.valid().then_some(event)
 }
@@ -220,6 +319,10 @@ pub struct Session {
     pub last: Kind,
     pub updated: i64,
     pub expired: bool,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub completed_turn: Option<String>,
     process: Option<Process>,
     pending: BTreeSet<String>,
     working: bool,
@@ -234,6 +337,8 @@ impl Session {
             last: event.kind,
             updated: now,
             expired: false,
+            title: None,
+            completed_turn: None,
             process: None,
             pending: BTreeSet::new(),
             working: false,
@@ -243,12 +348,24 @@ impl Session {
     }
 
     pub fn apply(&mut self, event: &Event, now: i64) {
+        // Tool hooks can arrive after Stop. Only a new prompt starts the next turn.
+        if event.kind == Kind::ToolCompleted && (!self.working || self.expired) {
+            return;
+        }
         if self.expired {
             self.pending.clear();
             self.working = false;
         }
         self.expired = false;
         self.last = event.kind;
+        if event.kind == Kind::TurnCompleted || self.title.is_none() {
+            if event.session_title.is_some() {
+                self.title.clone_from(&event.session_title);
+            }
+        }
+        if event.kind == Kind::TurnCompleted {
+            self.completed_turn.clone_from(&event.turn_id);
+        }
         self.updated = now;
         if event.project.is_some() {
             self.project.clone_from(&event.project);
@@ -280,7 +397,6 @@ impl Session {
                 } else if self.pending.len() == 1 {
                     self.pending.clear();
                 }
-                self.working = true;
             }
         }
     }
@@ -293,7 +409,8 @@ impl Session {
             process_stat(process.pid)
                 .is_none_or(|stat| stat.zombie || stat.started != process.started)
         });
-        if dead || (self.process.is_none() && now.saturating_sub(self.updated) >= STALE_AFTER) {
+        let stale = now.saturating_sub(self.updated) >= STALE_AFTER;
+        if dead || (stale && (self.process.is_none() || self.working)) {
             self.expired = true;
             self.working = false;
             self.pending.clear();

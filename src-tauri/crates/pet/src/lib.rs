@@ -21,18 +21,34 @@ pub enum State {
     Working,
     Attention,
     Tired,
+    #[serde(alias = "idle-tired")]
+    IdleTired,
     Sleep,
+    #[serde(rename = "sleep-1", alias = "sleep_1")]
+    SleepOne,
+    #[serde(rename = "sleep-2", alias = "sleep_2")]
+    SleepTwo,
     Happy,
+    Petting,
+    #[serde(rename = "play-1")]
+    PlayOne,
+    #[serde(rename = "play-2")]
+    PlayTwo,
 }
 
 impl State {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 11] = [
         Self::Idle,
         Self::Working,
         Self::Attention,
         Self::Tired,
+        Self::IdleTired,
         Self::Sleep,
+        Self::SleepOne,
         Self::Happy,
+        Self::Petting,
+        Self::PlayOne,
+        Self::PlayTwo,
     ];
 }
 
@@ -126,8 +142,11 @@ impl Pet {
             return Err("Pet archives must be at most 16 MiB".into());
         }
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|err| err.to_string())?;
-        if !(2..=1 + State::ALL.len()).contains(&zip.len()) {
-            return Err("The archive must contain a manifest and up to six PNG sheets".into());
+        // Allow one extra sheet so packs with the retired sleep-2 still load.
+        if !(2..=2 + State::ALL.len()).contains(&zip.len()) {
+            return Err(
+                "The archive has too many files or is missing its manifest or idle sheet".into(),
+            );
         }
         let mut files = BTreeMap::new();
         let mut total = 0;
@@ -200,6 +219,9 @@ impl Pet {
                 .ok_or_else(|| format!("Missing {}", sheet.file))?;
             validate_png(png, &sheet)?;
             used.insert(sheet.file);
+            if state == State::SleepTwo {
+                continue;
+            }
             animations.insert(
                 state,
                 Animation {
@@ -219,6 +241,10 @@ impl Pet {
             name: manifest.name,
             animations,
         })
+    }
+
+    pub fn has_animation(&self, state: State) -> bool {
+        self.animations.contains_key(&state)
     }
 
     pub fn animation(&self, state: State) -> (&Animation, State) {
@@ -284,7 +310,10 @@ pub fn build_archive(payload: &[u8]) -> Result<Vec<u8>, String> {
             .iter()
             .any(|sheet| sheet.state == State::Idle)
     {
-        return Err("Attach an idle PNG and up to five additional animations.".into());
+        return Err(format!(
+            "Attach an idle PNG and up to {} additional animations.",
+            State::ALL.len() - 1
+        ));
     }
     let mut manifest = Manifest {
         version: 1,
@@ -308,8 +337,14 @@ pub fn build_archive(payload: &[u8]) -> Result<Vec<u8>, String> {
             State::Working => "working",
             State::Attention => "attention",
             State::Tired => "tired",
+            State::IdleTired => "idle_tired",
             State::Sleep => "sleep",
+            State::SleepOne => "sleep-1",
+            State::SleepTwo => return Err("Sleep 2 is no longer supported.".into()),
             State::Happy => "happy",
+            State::Petting => "petting",
+            State::PlayOne => "play-1",
+            State::PlayTwo => "play-2",
         };
         if !(1..=64).contains(&draft.frames) || !(16..=5000).contains(&draft.frame_ms) {
             return Err(format!("{stem} needs 1–64 frames and 16–5000 ms per frame"));

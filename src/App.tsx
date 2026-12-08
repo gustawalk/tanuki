@@ -12,15 +12,26 @@ import cloudTray from "../src-tauri/assets/tray/cloud.png?inline";
 import mushroomTray from "../src-tauri/assets/tray/mushroom.png?inline";
 import coffeeTray from "../src-tauri/assets/tray/coffee.png?inline";
 import candleTray from "../src-tauri/assets/tray/candle.png?inline";
+import acornTray from "../src-tauri/assets/tray/acorn.png?inline";
+import heartTray from "../src-tauri/assets/tray/heart.png?inline";
+import ghostTray from "../src-tauri/assets/tray/ghost.png?inline";
+import pawTray from "../src-tauri/assets/tray/paw.png?inline";
+import flowerTray from "../src-tauri/assets/tray/flower.png?inline";
+import planetTray from "../src-tauri/assets/tray/planet.png?inline";
 import { Select } from "./Select";
+import { AgentHookSetup } from "./AgentHookSetup";
+import { AppInfo, type AppUpdate } from "./AppInfo";
+import { UiIcon } from "./UiIcon";
 import { PetsPage } from "./Pets";
 import { AdvancedPage, type Chatter, type Fact } from "./Advanced";
 import { Sprite, type Sheet } from "./PetPreview";
 import "./App.css";
 
-type Page = "commands" | "inbox" | "pets" | "settings" | "advanced";
+type Page = "commands" | "inbox" | "pets" | "settings" | "advanced" | "app";
 type Entry = { name: string; usage: string; description: string };
 type CustomCommand = { name: string; executable: string; args: string[]; timeout_ms: number; auto_copy: boolean };
+const defaultPetSize = 128;
+const defaultPetSpeed = 1;
 const trayIcons = {
   tanuki: { label: "Tanuki", image: tanukiTray },
   cat: { label: "Cat", image: catTray },
@@ -34,6 +45,12 @@ const trayIcons = {
   mushroom: { label: "Mushroom", image: mushroomTray },
   coffee: { label: "Coffee", image: coffeeTray },
   candle: { label: "Candle", image: candleTray },
+  planet: { label: "Planet", image: planetTray },
+  flower: { label: "Flower", image: flowerTray },
+  paw: { label: "Paw", image: pawTray },
+  ghost: { label: "Ghost", image: ghostTray },
+  heart: { label: "Heart", image: heartTray },
+  acorn: { label: "Acorn", image: acornTray },
 };
 type TrayIcon = keyof typeof trayIcons;
 type Theme = "forest" | "slate" | "dusk" | "paper";
@@ -48,7 +65,7 @@ const themes: { value: Theme; label: string }[] = [
 const settingsSections = ["Appearance", "Pet", "Notifications", "Custom commands"] as const;
 type CommandResult = { text: string; clipboard: string | null; copied: boolean };
 type Settings = {
-  monitor: string; x: number; y: number; size: number; speed: number; click_through: boolean;
+  monitor: string; x: number; y: number; size: number; speed: number; click_through: boolean; flip_sprite: boolean;
   chatter: Chatter;
   hidden: boolean; asleep: boolean; idle_behavior: IdleBehavior; theme: Theme; pet: string; tray_icon: TrayIcon | null; commands: CustomCommand[];
 };
@@ -68,7 +85,9 @@ type View = {
   issue: string | null;
   catalog: Entry[];
   say_topics: string[];
+  cep_states: string[];
   last_fact: Fact | null;
+  update: AppUpdate;
 };
 const formatDate = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 
@@ -142,24 +161,28 @@ function App() {
         </div>
         <nav aria-label="Tanuki">
           <button className={page === "commands" ? "nav active" : "nav"} onClick={() => setPage("commands")} aria-current={page === "commands" ? "page" : undefined}>
-            <span className="nav-icon">›_</span> Commands
+            <UiIcon name="terminal" className="nav-icon" /> Commands
           </button>
           <button className={page === "inbox" ? "nav active" : "nav"} onClick={() => setPage("inbox")} aria-current={page === "inbox" ? "page" : undefined}>
-            <span className="nav-icon">◫</span> Inbox {unread > 0 && <span className="unread">{unread}</span>}
+            <UiIcon name="inbox" className="nav-icon" /> Inbox {unread > 0 && <span className="unread">{unread}</span>}
           </button>
           <button className={page === "pets" ? "nav active" : "nav"} onClick={() => setPage("pets")} aria-current={page === "pets" ? "page" : undefined}>
-            <span className="nav-icon">◆</span> Pets
+            <UiIcon name="paw" className="nav-icon" /> Pets
           </button>
           <button className={page === "settings" ? "nav active" : "nav"} onClick={() => setPage("settings")} aria-current={page === "settings" ? "page" : undefined}>
-            <span className="nav-icon">⚙</span> Settings
+            <UiIcon name="settings" className="nav-icon" /> Settings
           </button>
           <button className={page === "advanced" ? "nav active" : "nav"} onClick={() => setPage("advanced")} aria-current={page === "advanced" ? "page" : undefined}>
-            <span className="nav-icon">≡</span> Advanced
+            <UiIcon name="sliders" className="nav-icon" /> Advanced
+          </button>
+          <button className={page === "app" ? "nav active" : "nav"} onClick={() => setPage("app")} aria-current={page === "app" ? "page" : undefined}>
+            <UiIcon name="info" className="nav-icon" /> App
+            {view?.update.status === "available" && <span className="update-badge" aria-label="Update available"><UiIcon name="up" size={14} /></span>}
           </button>
         </nav>
         <div className="sidebar-footer"><kbd>Esc</kbd> Close palette</div>
       </aside>
-      <main className={page === "settings" || page === "advanced" ? "settings-main" : undefined}>
+      <main className={page === "settings" || page === "advanced" || page === "app" ? "settings-main" : undefined}>
         {(issue || view?.issue) && <p className="error" role="alert">{issue || view?.issue}</p>}
         {view ? <>
           <div hidden={page !== "commands"}><Palette view={view} refresh={refresh} /></div>
@@ -167,6 +190,7 @@ function App() {
           {page === "pets" && <PetsPage installed={view.installed} activeId={view.settings.pet} refresh={refresh} />}
           {page === "settings" && <SettingsPage view={view} refresh={refresh} openPets={() => setPage("pets")} />}
           {page === "advanced" && <AdvancedPage saved={view.settings.chatter} lastFact={view.last_fact} refresh={refresh} />}
+          {page === "app" && <AppInfo update={view.update} refresh={refresh} />}
         </> : !issue && <p role="status">Opening Tanuki…</p>}
       </main>
     </div>
@@ -192,7 +216,21 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
   const topicCommand = topicQuery?.[1].toLowerCase();
   const prefix = topicQuery?.[2]?.toLowerCase() ?? "";
   const topics = topicCommand === "fact" ? view.settings.chatter.topics : view.say_topics;
-  const matches = topicQuery ? topics.filter((topic) => topic.toLowerCase().startsWith(prefix)).map((topic) => ({
+  const docQuery = /^(cpf|cnpj|cep)\s+(\S*)$/i.exec(query)
+    ?? /^(cep\s+[a-z]{2})\s+(\S*)$/i.exec(query);
+  const isCep = docQuery?.[1].toLowerCase().startsWith("cep");
+  const needsState = docQuery?.[1].toLowerCase() === "cep";
+  const docOptions = [
+    { flag: "--formatted", description: "Copy with punctuation" },
+    { flag: "--raw", description: "Show and copy digits only" },
+    ...(isCep ? [{ flag: "--prefix", description: "Start the CEP with 1 to 7 digits" }] : []),
+  ];
+  if (needsState) docOptions.push(...view.cep_states.map((uf) => ({ flag: uf, description: "Look up an address in " + uf })));
+  const matches = docQuery ? docOptions.filter(({ flag }) => flag.toLowerCase().startsWith(docQuery[2].toLowerCase())).map(({ flag, description }) => ({
+    name: docQuery[1].toLowerCase() + " " + flag,
+    usage: "/" + docQuery[1].toLowerCase() + " " + flag,
+    description,
+  })) : topicQuery ? topics.filter((topic) => topic.toLowerCase().startsWith(prefix)).map((topic) => ({
     name: topicCommand + " " + topic,
     usage: "/" + topicCommand + " " + topic,
     description: topicCommand === "fact" ? "Look up a Wikipedia fact" : "Say something about " + topic,
@@ -382,8 +420,11 @@ function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => 
     setError("");
     setFeedback("");
     try {
-      if (!(form.size >= 48 && form.size <= 384 && form.speed >= 0.25 && form.speed <= 3)) {
-        throw new Error("Choose a size from 48 to 384 px and a speed from 0.25× to 3×.");
+      const configuredSize = Number.isNaN(form.size) ? defaultPetSize : form.size;
+      const size = Math.round(configuredSize);
+      const speed = Number.isNaN(form.speed) ? defaultPetSpeed : form.speed;
+      if (!(configuredSize >= 48 && configuredSize <= 384 && speed >= 0.25 && speed <= 3)) {
+        throw new Error("Choose a pet size from 0.375× to 3× and a speed from 0.25× to 3×.");
       }
       const idle = form.idle_behavior;
       if (![idle.tired_min_seconds, idle.tired_max_seconds, idle.sleep_delay_seconds].every(
@@ -401,7 +442,7 @@ function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => 
         }
         return { ...command, args };
       });
-      await invoke("save_settings", { form: { ...form, monitor, commands: parsed } });
+      await invoke("save_settings", { form: { ...form, size, speed, monitor, commands: parsed } });
       await refresh();
       setFeedback("Settings saved");
     } catch (reason) { setError(String(reason)); }
@@ -451,17 +492,25 @@ function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => 
           options={view.monitors.map(({ id, name }) => ({ value: id, label: name }))}
           onChange={(value) => patch("monitor", value)} />
         <div className="fields">
-          <label>Size (logical px)<input type="number" min={48} max={384} required value={Number.isNaN(form.size) ? "" : form.size}
-            onChange={(event) => patch("size", event.target.valueAsNumber)} /></label>
-          <label>Animation speed (×)<input type="number" min={0.25} max={3} step="any" required value={Number.isNaN(form.speed) ? "" : form.speed}
+          <label>Pet size (×)<input type="number" min={48 / defaultPetSize} max={384 / defaultPetSize}
+            step="any" placeholder="1" value={Number.isNaN(form.size) ? "" : form.size / defaultPetSize}
+            aria-describedby="pet-size-help"
+            onBlur={(event) => { if (!event.target.value && !event.target.validity.badInput) patch("size", defaultPetSize); }}
+            onChange={(event) => patch("size", event.target.valueAsNumber * defaultPetSize)} />
+            <small id="pet-size-help" className="muted">1× is the original size.</small></label>
+          <label>Animation speed (×)<input type="number" min={0.25} max={3} step="any" placeholder={String(defaultPetSpeed)} value={Number.isNaN(form.speed) ? "" : form.speed}
+            onBlur={(event) => { if (!event.target.value && !event.target.validity.badInput) patch("speed", defaultPetSpeed); }}
             onChange={(event) => patch("speed", event.target.valueAsNumber)} /></label>
         </div>
         <label className="check"><input type="checkbox" checked={form.hidden}
           onChange={(event) => patch("hidden", event.target.checked)} /> Hide pet</label>
         <label className="check"><input type="checkbox" checked={form.click_through}
           onChange={(event) => patch("click_through", event.target.checked)} /> Click through pet</label>
+        <label className="check"><input type="checkbox" checked={form.flip_sprite}
+          onChange={(event) => patch("flip_sprite", event.target.checked)} /> Flip sprite horizontally</label>
         {form.click_through && <p className="muted">Reopen Settings from the tray.</p>}
       </section>
+      <AgentHookSetup />
       <section className="settings-wide">
         <h2>Idle behavior</h2>
         <label className="check"><input type="checkbox" checked={form.idle_behavior.enabled}

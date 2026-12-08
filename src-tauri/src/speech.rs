@@ -27,8 +27,17 @@ impl Cadence {
     }
 }
 
+#[derive(Clone, Copy)]
+#[repr(i32)]
+pub enum BalloonStyle {
+    Standard,
+    AgentContext,
+    AgentReply,
+}
+
 pub struct Balloon {
     pub text: String,
+    pub style: BalloonStyle,
     remaining: Duration,
     updated_at: Instant,
 }
@@ -39,9 +48,14 @@ impl Balloon {
         let remaining = Duration::from_millis((2500 + characters * 45).max(3500));
         Self {
             text,
+            style: BalloonStyle::Standard,
             remaining,
             updated_at: now,
         }
+    }
+
+    pub fn cap_duration(&mut self, limit: Duration) {
+        self.remaining = self.remaining.min(limit);
     }
 
     pub fn advance(&mut self, now: Instant, hovered: bool) -> bool {
@@ -53,7 +67,7 @@ impl Balloon {
     }
 }
 
-const LINES: [&[&str]; 8] = [
+const LINES: [&[&str]; 9] = [
     &[
         "{agent} just checked in.",
         "{agent} is here.",
@@ -94,12 +108,18 @@ const LINES: [&[&str]; 8] = [
         "You got my attention.",
         "Hey! What are we working on?",
     ],
+    &[
+        "I wonder where all the good leaves went.",
+        "Quiet day. Good for a little stretch.",
+        "If you hear a rustle, it’s probably my tail.",
+        "I’m making the most of this patch of desktop.",
+    ],
 ];
 
 #[derive(Default)]
 pub struct Speech {
     last: [Option<usize>; LINES.len()],
-    pending: VecDeque<String>,
+    pending: VecDeque<(String, BalloonStyle)>,
 }
 
 impl Speech {
@@ -142,19 +162,40 @@ impl Speech {
         self.line(6, "", "")
     }
 
+    pub fn idle(&mut self) -> String {
+        self.line(8, "", "")
+    }
+
     pub fn interaction(&mut self) -> String {
         self.line(7, "", "")
     }
 
     pub fn enqueue(&mut self, text: String) {
+        self.enqueue_message(text, BalloonStyle::Standard);
+    }
+
+    pub fn enqueue_agent(&mut self, text: String, has_context: bool) {
+        let style = if has_context {
+            BalloonStyle::AgentContext
+        } else {
+            BalloonStyle::AgentReply
+        };
+        self.enqueue_message(text, style);
+    }
+
+    fn enqueue_message(&mut self, text: String, style: BalloonStyle) {
         if self.pending.len() == 8 {
             self.pending.pop_front();
         }
-        self.pending.push_back(text);
+        self.pending.push_back((text, style));
     }
 
-    pub fn pop(&mut self) -> Option<String> {
-        self.pending.pop_front()
+    pub fn pop_balloon(&mut self, now: Instant) -> Option<Balloon> {
+        self.pending.pop_front().map(|(text, style)| {
+            let mut balloon = Balloon::new(text, now);
+            balloon.style = style;
+            balloon
+        })
     }
 }
 
@@ -213,7 +254,19 @@ mod tests {
         );
         speech.deadline(ScheduleKind::Timer, "Tea");
         speech.deadline(ScheduleKind::Reminder, "Review");
-        assert!(speech.pop().unwrap().ends_with("Tea"));
-        assert!(speech.pop().unwrap().ends_with("Review"));
+        assert!(
+            speech
+                .pop_balloon(Instant::now())
+                .unwrap()
+                .text
+                .ends_with("Tea")
+        );
+        assert!(
+            speech
+                .pop_balloon(Instant::now())
+                .unwrap()
+                .text
+                .ends_with("Review")
+        );
     }
 }

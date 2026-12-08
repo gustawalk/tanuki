@@ -10,15 +10,20 @@ static LOOKUP_SLOTS: Semaphore = Semaphore::const_new(2);
 pub enum Provider {
     Wikipedia,
     JokeApi,
+    ViaCep {
+        uf: &'static str,
+        capital: &'static str,
+    },
 }
 
 impl Provider {
-    fn url(self) -> &'static str {
+    fn url(self) -> String {
         match self {
-            Self::Wikipedia => "https://en.wikipedia.org/w/api.php",
+            Self::Wikipedia => "https://en.wikipedia.org/w/api.php".into(),
             Self::JokeApi => {
-                "https://v2.jokeapi.dev/joke/Programming,Pun?safe-mode&lang=en&amount=8&blacklistFlags=nsfw,religious,political,racist,sexist,explicit"
+                "https://v2.jokeapi.dev/joke/Programming,Pun?safe-mode&lang=en&amount=8&blacklistFlags=nsfw,religious,political,racist,sexist,explicit".into()
             }
+            Self::ViaCep { uf, capital } => format!("https://viacep.com.br/ws/{uf}/{capital}/Rua/json/"),
         }
     }
 
@@ -26,6 +31,7 @@ impl Provider {
         match self {
             Self::Wikipedia => "Wikipedia",
             Self::JokeApi => "JokeAPI",
+            Self::ViaCep { .. } => "ViaCEP",
         }
     }
 }
@@ -58,9 +64,9 @@ pub fn get_json<T: DeserializeOwned>(
     let seconds = format!("{:.3}", timeout.as_secs_f64());
     // Keep the URL separate from encoded parameter values. Ignore curl's local config
     // so it cannot silently change the transport, certificate checks, or destination.
+    let url = provider.url();
     let mut args: Vec<_> = [
         "-q",
-        "--fail",
         "--silent",
         "--show-error",
         "--globoff",
@@ -77,7 +83,7 @@ pub fn get_json<T: DeserializeOwned>(
         "--max-time",
         &seconds,
         "--max-filesize",
-        "65536",
+        "65000",
         "--header",
         "Accept: application/json",
         "--write-out",
@@ -86,10 +92,10 @@ pub fn get_json<T: DeserializeOwned>(
         concat!(
             "Tanuki/",
             env!("CARGO_PKG_VERSION"),
-            " (desktop pet; personal reader)"
+            " (https://github.com/gustawalk/tanuki; desktop pet)"
         ),
         "--url",
-        provider.url(),
+        &url,
     ]
     .into_iter()
     .map(str::to_owned)
@@ -114,8 +120,12 @@ pub fn get_json<T: DeserializeOwned>(
         timeout_ms: timeout.as_millis() as u64 + 300,
         auto_copy: false,
     };
-    let content = run_custom(&request, &[])
-        .map_err(|_| format!("Could not complete the secure {} lookup.", provider.name()))?;
+    let content = run_custom(&request, &[]).map_err(|error| {
+        format!(
+            "Could not complete the secure {} lookup: {error}",
+            provider.name()
+        )
+    })?;
     parse_response(&content)
 }
 
@@ -132,7 +142,7 @@ fn parse_response<T: DeserializeOwned>(response: &str) -> Result<T, String> {
         .filter(|status| (200..300).contains(status))
         .is_none()
     {
-        return Err("The service did not return a successful response.".into());
+        return Err(format!("The service returned HTTP {status}."));
     }
     let media_type = content_type.split(';').next().unwrap_or_default().trim();
     if !media_type.eq_ignore_ascii_case("application/json") {

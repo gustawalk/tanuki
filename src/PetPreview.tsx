@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export const animations = ["idle", "working", "attention", "tired", "sleep", "happy"] as const;
+export const animations = ["idle", "working", "attention", "tired", "idle_tired", "sleep", "sleep-1", "happy", "petting", "play-1", "play-2"] as const;
 export type Animation = typeof animations[number];
 export type Sheet = { name: string; png: string; width: number; height: number; frames: number; frame_ms: number; fallback: boolean };
 

@@ -23,11 +23,7 @@ fn dispatch() -> Result<(), Box<dyn std::error::Error>> {
         .as_slice()
     {
         [] | ["palette"] | ["--background"] => {
-            if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
-                // Configure WebKit before launching GTK or starting any application threads.
-                unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
-            }
-            tanuki_lib::start(args.first().is_some_and(|arg| arg == "palette"))?;
+            launch(args.first().is_some_and(|arg| arg == "palette"))?;
         }
         ["hook", source @ ("codex" | "claude")] => {
             let mut bytes = Vec::new();
@@ -69,6 +65,9 @@ fn dispatch() -> Result<(), Box<dyn std::error::Error>> {
                 tool: None,
                 tool_id: None,
                 process: None,
+                reply_preview: None,
+                session_title: None,
+                turn_id: None,
             };
             if !event.valid() {
                 return Err("Invalid event metadata".into());
@@ -82,4 +81,12 @@ fn dispatch() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("Unknown arguments. See tanuki --help.".into()),
     }
     Ok(())
+}
+
+fn launch(show: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // Configure WebKit before launching GTK or starting any application threads.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
+    tanuki_lib::start(show)
 }

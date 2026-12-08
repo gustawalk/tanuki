@@ -32,7 +32,9 @@ unsafe extern "C" {
         transparent: c_int,
         visible: c_int,
         index: c_int,
+        flipped: c_int,
         bubble: *const c_char,
+        bubble_style: c_int,
     );
 }
 
@@ -44,9 +46,11 @@ pub enum Action {
     Move(usize, i32, i32),
     Settings,
     Hide,
+    FlipSprite,
     TogglePet,
     Command(String),
     TestNotification,
+    UpdateAvailable(String),
     PreviewFact(String),
     Quit,
 }
@@ -71,7 +75,44 @@ extern "C" fn complete(input: *const c_char, output: *mut c_char, capacity: usiz
         return 0;
     };
     let input = input.to_lowercase();
-    let candidates = if let Some(prefix) = input
+    let document_option = input.split_once(' ').and_then(|(name, tail)| {
+        if !matches!(name, "cpf" | "cnpj" | "cep") {
+            return None;
+        }
+        let tail = tail.trim_start();
+        if !tail.contains(char::is_whitespace) {
+            return Some((name, None, tail));
+        }
+        let (state, prefix) = tail.split_once(char::is_whitespace)?;
+        let prefix = prefix.trim_start();
+        (name == "cep"
+            && !prefix.contains(char::is_whitespace)
+            && tanuki_command::CEP_STATES
+                .iter()
+                .any(|(uf, _)| uf.eq_ignore_ascii_case(state)))
+        .then_some((name, Some(state), prefix))
+    });
+    let candidates = if let Some((name, state, prefix)) = document_option {
+        let options = ["--formatted", "--raw", "--prefix"]
+            .into_iter()
+            .filter(|option| {
+                (*option != "--prefix" || name == "cep")
+                    && *option != prefix
+                    && option.starts_with(prefix)
+            })
+            .map(|option| {
+                state.map_or_else(
+                    || format!("{name} {option}"),
+                    |uf| format!("{name} {uf} {option}"),
+                )
+            });
+        let states = tanuki_command::CEP_STATES
+            .iter()
+            .map(|(uf, _)| uf.to_ascii_lowercase())
+            .filter(|uf| name == "cep" && state.is_none() && uf != prefix && uf.starts_with(prefix))
+            .map(|uf| format!("{name} {uf}"));
+        options.chain(states).take(5).collect::<Vec<_>>()
+    } else if let Some(prefix) = input
         .strip_prefix("fact ")
         .or_else(|| (input == "fact").then_some(""))
     {
@@ -138,8 +179,9 @@ extern "C" fn action(which: c_int, x: c_int, y: c_int, monitor: *mut gdk::ffi::G
         -1 => Action::Pet,
         0 => Action::Move(monitor as usize, x, y),
         1 => Action::Settings,
-        2 => Action::Hide,
-        3 => Action::Quit,
+        2 => Action::FlipSprite,
+        3 => Action::Hide,
+        4 => Action::Quit,
         _ => return,
     };
     queue_action(value);
@@ -433,6 +475,18 @@ impl Overlay {
         self.player.react(State::Happy);
     }
 
+    pub fn attention(&mut self) {
+        self.player.react(State::Attention);
+    }
+
+    pub fn pet(&mut self, pet: &Pet) {
+        self.player.react(if pet.has_animation(State::Petting) {
+            State::Petting
+        } else {
+            State::Happy
+        });
+    }
+
     pub fn draw(
         &mut self,
         settings: &mut Settings,
@@ -440,6 +494,7 @@ impl Overlay {
         revision: u64,
         signals: Signals,
         bubble: &str,
+        bubble_style: crate::speech::BalloonStyle,
     ) -> Vec<MonitorInfo> {
         let now = Instant::now();
         let ticks = now.duration_since(self.last);
@@ -453,7 +508,18 @@ impl Overlay {
         if !ready || target.is_none() {
             if self.was_visible {
                 unsafe {
-                    tanuki_overlay_update(std::ptr::null_mut(), 0, 0, 0, 1, 0, 0, c"".as_ptr());
+                    tanuki_overlay_update(
+                        std::ptr::null_mut(),
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        0,
+                        c"".as_ptr(),
+                        0,
+                    );
                 }
             }
             self.was_visible = false;
@@ -494,7 +560,9 @@ impl Overlay {
                 settings.click_through.into(),
                 visible.into(),
                 frame as c_int,
+                settings.flip_sprite.into(),
                 message.as_ptr(),
+                bubble_style as c_int,
             );
         }
         choices

@@ -25,6 +25,12 @@ impl Icon {
             Self::Mushroom => include_bytes!("../assets/tray/mushroom.png"),
             Self::Coffee => include_bytes!("../assets/tray/coffee.png"),
             Self::Candle => include_bytes!("../assets/tray/candle.png"),
+            Self::Planet => include_bytes!("../assets/tray/planet.png"),
+            Self::Flower => include_bytes!("../assets/tray/flower.png"),
+            Self::Paw => include_bytes!("../assets/tray/paw.png"),
+            Self::Ghost => include_bytes!("../assets/tray/ghost.png"),
+            Self::Heart => include_bytes!("../assets/tray/heart.png"),
+            Self::Acorn => include_bytes!("../assets/tray/acorn.png"),
         }
     }
     fn image(self) -> tauri::Result<Image<'static>> {

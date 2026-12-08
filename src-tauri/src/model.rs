@@ -34,6 +34,12 @@ pub enum TrayIconStyle {
     Mushroom,
     Coffee,
     Candle,
+    Planet,
+    Flower,
+    Paw,
+    Ghost,
+    Heart,
+    Acorn,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
@@ -117,15 +123,22 @@ impl SpeechInterval {
     }
 }
 
+pub const BALLOON_MAX_SECONDS: u32 = 30;
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Chatter {
+    pub balloon_max_seconds: u32,
     pub idle_facts: bool,
+    pub idle_lines: bool,
     pub fact_interval: SpeechInterval,
     #[serde(rename = "fact_seconds", skip_serializing)]
     legacy_fact_seconds: Option<u32>,
     pub topics: Vec<String>,
     pub agent_updates: bool,
+    pub agent_reply_previews: bool,
+    pub agent_project_folder: bool,
+    pub agent_session_title: bool,
     pub working_lines: bool,
     pub work_interval: SpeechInterval,
     #[serde(rename = "work_seconds", skip_serializing)]
@@ -136,7 +149,9 @@ pub struct Chatter {
 impl Default for Chatter {
     fn default() -> Self {
         Self {
+            balloon_max_seconds: 10,
             idle_facts: false,
+            idle_lines: true,
             fact_interval: SpeechInterval::default(),
             legacy_fact_seconds: None,
             topics: vec![
@@ -145,6 +160,9 @@ impl Default for Chatter {
                 "Computing history".into(),
             ],
             agent_updates: true,
+            agent_reply_previews: true,
+            agent_project_folder: true,
+            agent_session_title: true,
             working_lines: true,
             work_interval: SpeechInterval::default(),
             legacy_work_seconds: None,
@@ -154,7 +172,21 @@ impl Default for Chatter {
 }
 
 impl Chatter {
+    pub fn agent_context(&self, project: Option<&str>, title: Option<&str>) -> String {
+        let folder = project
+            .filter(|_| self.agent_project_folder)
+            .and_then(|path| std::path::Path::new(path).file_name())
+            .and_then(|name| name.to_str());
+        let title = title.filter(|title| self.agent_session_title && Some(*title) != folder);
+        match (folder, title) {
+            (Some(folder), Some(title)) => format!("{folder} · {title}"),
+            (Some(label), None) | (None, Some(label)) => label.to_owned(),
+            (None, None) => String::new(),
+        }
+    }
+
     fn migrate_intervals(&mut self) {
+        self.balloon_max_seconds = self.balloon_max_seconds.clamp(1, BALLOON_MAX_SECONDS);
         for (legacy, interval) in [
             (self.legacy_fact_seconds.take(), &mut self.fact_interval),
             (self.legacy_work_seconds.take(), &mut self.work_interval),
@@ -175,6 +207,11 @@ impl Chatter {
     }
 
     pub fn validate(&mut self) -> Result<(), String> {
+        if !(1..=BALLOON_MAX_SECONDS).contains(&self.balloon_max_seconds) {
+            return Err(format!(
+                "Choose a maximum balloon duration from 1 to {BALLOON_MAX_SECONDS} seconds."
+            ));
+        }
         if !self.fact_interval.valid() || !self.work_interval.valid() {
             return Err("Speech intervals must be at least 5 minutes. The latest time must equal or exceed the earliest.".into());
         }
@@ -210,6 +247,8 @@ pub struct Settings {
     pub size: i32,
     pub speed: f64,
     pub click_through: bool,
+    #[serde(default)]
+    pub flip_sprite: bool,
     pub hidden: bool,
     pub asleep: bool,
     pub idle_behavior: IdleBehavior,
@@ -229,6 +268,7 @@ impl Default for Settings {
             size: 128,
             speed: 1.0,
             click_through: false,
+            flip_sprite: false,
             hidden: false,
             asleep: false,
             idle_behavior: IdleBehavior::default(),
@@ -350,27 +390,46 @@ impl Saved {
         }
     }
 
-    pub fn absorb(&mut self, event: &Event, now: i64) {
+    pub fn absorb(&mut self, event: &Event, now: i64) -> bool {
         if event.kind == Kind::PermissionRequested {
-            return;
+            return false;
         }
         let matches = |session: &&mut Session| {
             session.source == event.source && session.session == event.session
         };
         let session = if let Some(session) = self.sessions.iter_mut().find(matches) {
+            if event.kind == Kind::TurnCompleted
+                && event.turn_id.is_some()
+                && event.turn_id == session.completed_turn
+            {
+                return false;
+            }
             session.apply(event, now);
             session
+        } else if event.kind == Kind::ToolCompleted {
+            return false;
         } else {
             self.sessions.push(Session::new(event, now));
             self.sessions.last_mut().unwrap()
         };
         if matches!(event.kind, Kind::TurnCompleted | Kind::TaskSucceeded) {
-            let mut detail = session
-                .project
-                .clone()
-                .unwrap_or_else(|| session.session.clone());
+            let mut detail = self
+                .settings
+                .chatter
+                .agent_context(session.project.as_deref(), session.title.as_deref());
             if let Some(tool) = &event.tool {
-                detail.push_str(&format!(" · {tool}"));
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                detail.push_str(tool);
+            }
+            if self.settings.chatter.agent_reply_previews
+                && let Some(preview) = &event.reply_preview
+            {
+                if !detail.is_empty() {
+                    detail.push('\n');
+                }
+                detail.push_str(preview);
             }
             self.notice(
                 format!("{} · {}", source_label(&event.source), event.kind.label()),
@@ -393,6 +452,7 @@ impl Saved {
                 .0;
             self.sessions.remove(oldest);
         }
+        true
     }
 
     pub fn tick(&mut self, now: i64) -> (bool, Vec<Deadline>) {
@@ -554,7 +614,7 @@ impl Store {
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap();
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;

@@ -5,7 +5,7 @@
 typedef void (*Action)(int action, int x, int y, GdkMonitor *monitor);
 typedef void (*Submit)(const char *text);
 typedef int (*Complete)(const char *prefix, char *suggestion, size_t capacity);
-enum { MOVE, SETTINGS, HIDE, QUIT };
+enum { MOVE, SETTINGS, FLIP, HIDE, QUIT };
 
 static GtkWidget *surface, *menu, *fixed, *prompt, *entry, *suggestion_row;
 enum { MAX_SUGGESTIONS = 5, SUGGESTION_LENGTH = 336 };
@@ -18,6 +18,8 @@ static GPtrArray *drag_windows;
 static int drag_x, drag_y, drag_size;
 static GdkPixbuf *sheet;
 static char *message;
+enum { BUBBLE_STANDARD, BUBBLE_AGENT_CONTEXT, BUBBLE_AGENT_REPLY };
+static int message_style;
 static Action action_callback;
 static Submit submit_callback;
 static Complete complete_callback;
@@ -89,6 +91,8 @@ static gboolean over_pet(double pointer_x, double pointer_y) {
     return pointer_x >= x && pointer_x < x + size && pointer_y >= y && pointer_y < y + size;
 }
 
+static gboolean flip_sprite;
+
 static void paint_sprite(cairo_t *cr, int left, int top, int extent) {
     if (!sheet) return;
     int width = gdk_pixbuf_get_width(sheet) / count;
@@ -100,7 +104,8 @@ static void paint_sprite(cairo_t *cr, int left, int top, int extent) {
     cairo_rectangle(cr, sprite_x, sprite_y, width * scale, height * scale);
     cairo_clip(cr);
     cairo_translate(cr, sprite_x, sprite_y);
-    cairo_scale(cr, scale, scale);
+    if (flip_sprite) cairo_translate(cr, width * scale, 0);
+    cairo_scale(cr, flip_sprite ? -scale : scale, scale);
     gdk_cairo_set_source_pixbuf(cr, sheet, -width * frame, 0);
     cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
     cairo_paint(cr);
@@ -147,7 +152,9 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
     if (text && *text) {
         GtkAllocation rect;
         gtk_widget_get_allocation(widget, &rect);
-        int width = MIN(248, rect.width - 12);
+        gboolean address = g_str_has_prefix(text, "CEP ");
+        int style = submitting ? BUBBLE_STANDARD : message_style;
+        int width = MIN(address ? 304 : 248, rect.width - 12);
         if (width < 42) {
             set_bubble_bounds(bounds);
             return FALSE;
@@ -160,7 +167,7 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
         pango_layout_set_width(layout, (width - 28) * PANGO_SCALE);
         pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
         pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-        pango_layout_set_height(layout, g_str_has_prefix(text, "Wikipedia · ") ? -7 : -3);
+        pango_layout_set_height(layout, address ? -9 : (style != BUBBLE_STANDARD || g_str_has_prefix(text, "Wikipedia · ")) ? -7 : -3);
         const char *detail = strchr(text, '\n');
         if (detail) {
             PangoAttrList *styles = pango_attr_list_new();
@@ -168,9 +175,28 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
                 65535 * bubble_accent.green, 65535 * bubble_accent.blue);
             title->end_index = detail - text;
             pango_attr_list_insert(styles, title);
-            PangoAttribute *value = pango_attr_family_new("Monospace");
-            value->start_index = detail - text + 1;
-            pango_attr_list_insert(styles, value);
+            if (style == BUBBLE_AGENT_CONTEXT) {
+                const char *reply = strchr(detail + 1, '\n');
+                guint from = detail + 1 - text;
+                guint to = reply ? (guint)(reply - text) : (guint)strlen(text);
+                const double prominence = 0.72;
+                PangoAttribute *context = pango_attr_foreground_new(
+                    65535 * (bubble_text.red * prominence + bubble_background.red * (1 - prominence)),
+                    65535 * (bubble_text.green * prominence + bubble_background.green * (1 - prominence)),
+                    65535 * (bubble_text.blue * prominence + bubble_background.blue * (1 - prominence)));
+                context->start_index = from;
+                context->end_index = to;
+                pango_attr_list_insert(styles, context);
+                PangoAttribute *context_size = pango_attr_size_new(9 * PANGO_SCALE);
+                context_size->start_index = from;
+                context_size->end_index = to;
+                pango_attr_list_insert(styles, context_size);
+                pango_layout_set_spacing(layout, 3 * PANGO_SCALE);
+            } else if (!address && style == BUBBLE_STANDARD) {
+                PangoAttribute *value = pango_attr_family_new("Monospace");
+                value->start_index = detail - text + 1;
+                pango_attr_list_insert(styles, value);
+            }
             pango_layout_set_attributes(layout, styles);
             pango_attr_list_unref(styles);
         }
@@ -389,7 +415,7 @@ static gboolean dismiss_entry(gpointer data) {
 }
 
 static void defer_dismiss(void) {
-    if (dismiss_timeout) return;
+    if (dismiss_timeout || (submitting && gtk_widget_get_visible(prompt))) return;
     if (gtk_widget_get_visible(prompt)) fade_prompt_to(0);
     dismiss_timeout = g_timeout_add(230, dismiss_entry, NULL);
 }
@@ -449,6 +475,8 @@ static gboolean focus_entry(GtkWidget *widget, GdkEventFocus *event, gpointer da
     return FALSE;
 }
 
+static void entry_changed(GtkEditable *editable, gpointer data);
+
 static void submit_entry(GtkEntry *field, gpointer data) {
     if (submitting) return;
     gchar *text = g_strdup(gtk_entry_get_text(field));
@@ -456,8 +484,8 @@ static void submit_entry(GtkEntry *field, gpointer data) {
     if (*text) {
         submitting = TRUE;
         gtk_editable_set_editable(GTK_EDITABLE(field), FALSE);
-        close_entry(FALSE);
-        gtk_widget_queue_draw(surface);
+        cancel_dismiss();
+        entry_changed(GTK_EDITABLE(field), NULL);
         submit_callback(text);
     }
     g_free(text);
@@ -478,7 +506,7 @@ static void entry_changed(GtkEditable *editable, gpointer data) {
     if (*text == '/') text++;
     char choices[MAX_SUGGESTIONS * SUGGESTION_LENGTH];
     suggestion_count = 0;
-    if (complete_callback(text, choices, sizeof choices)) {
+    if (!submitting && complete_callback(text, choices, sizeof choices)) {
         char *remaining = choices;
         while (remaining && suggestion_count < MAX_SUGGESTIONS) {
             char *next = strchr(remaining, '\n');
@@ -543,9 +571,13 @@ static gboolean entry_key(GtkWidget *widget, GdkEventKey *event, gpointer data) 
 void tanuki_overlay_command_finished(int succeeded) {
     submitting = FALSE;
     gtk_editable_set_editable(GTK_EDITABLE(entry), TRUE);
-    if (succeeded) close_entry(TRUE);
-    else if (gtk_widget_get_visible(prompt))
-        gtk_editable_select_region(GTK_EDITABLE(entry), 0, -1);
+    if (succeeded) {
+        gtk_entry_set_text(GTK_ENTRY(entry), "");
+    } else {
+        entry_changed(GTK_EDITABLE(entry), NULL);
+        if (gtk_widget_get_visible(prompt))
+            gtk_editable_select_region(GTK_EDITABLE(entry), 0, -1);
+    }
     gtk_widget_queue_draw(surface);
 }
 
@@ -667,7 +699,7 @@ static gboolean motion(GtkWidget *widget, GdkEventMotion *event, gpointer data) 
     if (event->window != gtk_widget_get_window(widget)) return TRUE;
     GdkMonitor *monitor = widget == surface ? output : data;
     move_pet(monitor, event->x, event->y);
-    if (!(event->state & GDK_BUTTON1_MASK) && widget != surface) end_drag(FALSE);
+    if (!(event->state & GDK_BUTTON1_MASK)) end_drag(FALSE);
     return TRUE;
 }
 
@@ -745,7 +777,7 @@ static gboolean press(GtkWidget *widget, GdkEventButton *event, gpointer data) {
 }
 
 static gboolean grab_broken(GtkWidget *widget, GdkEventGrabBroken *event, gpointer data) {
-    if (!event->keyboard && event->grab_window) end_drag(FALSE);
+    if (!event->keyboard) end_drag(FALSE);
     return FALSE;
 }
 
@@ -853,9 +885,9 @@ int tanuki_overlay_init(Action callback, Submit submit, Complete complete) {
     menu = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
     gtk_style_context_add_class(gtk_widget_get_style_context(menu), "tanuki-menu");
     gtk_fixed_put(GTK_FIXED(fixed), menu, 0, 0);
-    const char *labels[] = {"Settings", "Hide pet", "Quit Tanuki"};
+    const char *labels[] = {"Settings", "Flip sprite", "Hide pet", "Quit Tanuki"};
     const char *icons[] = {"emblem-system-symbolic",
-        "view-conceal-symbolic", "application-exit-symbolic"};
+        "object-flip-horizontal-symbolic", "view-conceal-symbolic", "application-exit-symbolic"};
     for (int i = SETTINGS; i <= QUIT; i++) {
         if (i == QUIT)
             gtk_box_pack_start(GTK_BOX(menu), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 0);
@@ -887,9 +919,18 @@ void tanuki_overlay_sheet(const unsigned char *bytes, size_t length, int frames)
 }
 
 void tanuki_overlay_update(GdkMonitor *monitor, int left, int top, int extent,
-                           int transparent, int visible, int index, const char *bubble) {
+                           int transparent, int visible, int index, int flipped, const char *bubble, int bubble_style) {
     if (!surface) return;
-    gboolean redraw = pending_drop;
+    gboolean redraw = pending_drop || flip_sprite != flipped;
+    flip_sprite = flipped;
+    if (dragging) {
+        GdkDisplay *display = gtk_widget_get_display(surface);
+        GdkDevice *pointer = gdk_seat_get_pointer(gdk_display_get_default_seat(display));
+        GdkWindow *window = gtk_widget_get_window(surface);
+        GdkModifierType state = 0;
+        if (pointer && window) gdk_window_get_device_position(window, pointer, NULL, NULL, &state);
+        if (!(state & GDK_BUTTON1_MASK)) end_drag(FALSE);
+    }
     pending_drop = FALSE;
     if (!visible) {
         pointer_inside_surface = FALSE;
@@ -925,7 +966,8 @@ void tanuki_overlay_update(GdkMonitor *monitor, int left, int top, int extent,
         apply_input();
         redraw = TRUE;
     }
-    if (g_strcmp0(message, bubble)) {
+    if (g_strcmp0(message, bubble) || message_style != bubble_style) {
+        message_style = bubble_style;
         g_free(message);
         message = g_strdup(bubble);
         redraw = TRUE;

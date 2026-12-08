@@ -1,10 +1,13 @@
+mod cep;
 mod facts;
+mod hooks;
 mod ipc;
 mod model;
 mod overlay;
 mod remote;
 mod speech;
 mod tray;
+mod updates;
 
 use glib::variant::ToVariant;
 use gtk::{gdk, gio, glib};
@@ -24,8 +27,6 @@ use tanuki_command::{
 use tanuki_event::{Event, Kind, Message, now, source_label};
 use tanuki_pet::{Pet, Preview, State as PetState};
 use tauri::{AppHandle, LogicalSize, Manager, RunEvent, Size, State, WebviewWindowBuilder};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-use tauri_plugin_updater::UpdaterExt;
 use webkit2gtk::WebViewExt;
 
 pub use ipc::send;
@@ -79,15 +80,18 @@ struct View {
     catalog: &'static [tanuki_command::Entry],
     pet_revision: u64,
     say_topics: &'static [&'static str],
+    cep_states: Vec<&'static str>,
     last_fact: Option<facts::Fact>,
+    update: updates::UpdateView,
 }
 
 #[tauri::command]
-fn view(data: State<'_, Managed>) -> View {
+fn view(data: State<'_, Managed>, update: State<'_, updates::Managed>) -> View {
     let data = data.lock().unwrap();
     let saved = &data.store.saved;
     View {
         settings: saved.settings.clone(),
+        update: update.lock().unwrap().view(),
         monitors: data.monitors.clone(),
         installed: data.store.installed(),
         pet_name: data.pet.name.clone(),
@@ -97,6 +101,10 @@ fn view(data: State<'_, Managed>) -> View {
         route_revision: data.route_revision,
         catalog: CATALOG,
         say_topics: &SAY_TOPICS,
+        cep_states: tanuki_command::CEP_STATES
+            .iter()
+            .map(|(uf, _)| *uf)
+            .collect(),
         pet_revision: data.pet_revision,
         last_fact: data.last_fact.clone(),
         overlay_supported: data.overlay_supported,
@@ -116,6 +124,7 @@ struct SettingsForm {
     size: i32,
     speed: f64,
     click_through: bool,
+    flip_sprite: bool,
     hidden: bool,
     idle_behavior: IdleBehavior,
     theme: Theme,
@@ -150,6 +159,7 @@ fn save_settings(data: State<'_, Managed>, form: SettingsForm) -> Result<(), Str
     settings.size = form.size;
     settings.speed = form.speed;
     settings.click_through = form.click_through;
+    settings.flip_sprite = form.flip_sprite;
     settings.hidden = form.hidden;
     settings.idle_behavior = form.idle_behavior;
     settings.theme = form.theme;
@@ -237,10 +247,24 @@ async fn execute_command(
     let mut auto_copy = quick
         && matches!(
             name,
-            "/cpf" | "/cnpj" | "/uuid" | "/password" | "/hash" | "/base64" | "/json" | "/lorem"
+            "/cpf"
+                | "/cnpj"
+                | "/cep"
+                | "/uuid"
+                | "/password"
+                | "/hash"
+                | "/base64"
+                | "/json"
+                | "/lorem"
         );
+    let mut cep_address = None;
     let text = match request {
         Request::Text(text) => text,
+        Request::Cep { state, prefix } => {
+            let (digits, address) = cep::find(state, prefix).await?;
+            cep_address = Some(address);
+            digits
+        }
         Request::Say(topic) => {
             let topic = state.lock().unwrap().say.next(topic);
             if topic == "jokes" {
@@ -284,20 +308,31 @@ async fn execute_command(
         }
         request => apply_local(&mut state.lock().unwrap().store, request)?,
     };
+    let formatted = formatted_document(&input, &text);
+    let explicit_format = input.split_whitespace().any(|arg| arg == "--formatted");
+    let explicit_raw = input.split_whitespace().any(|arg| arg == "--raw");
+    let clipboard = formatted.as_ref().map(|display| {
+        if explicit_format {
+            display.clone()
+        } else {
+            text.clone()
+        }
+    });
     let copied = auto_copy && !text.is_empty();
     if copied {
-        copy_text(app, text.clone()).await?;
+        copy_text(app, clipboard.clone().unwrap_or_else(|| text.clone())).await?;
     }
-    if let Some(display) = formatted_document(&input, &text) {
-        return Ok(CommandResult {
-            text: display,
-            clipboard: Some(text),
-            copied,
-        });
-    }
+    let display = if explicit_raw {
+        text
+    } else {
+        formatted.unwrap_or(text)
+    };
     Ok(CommandResult {
-        text,
-        clipboard: None,
+        text: cep_address.map_or_else(
+            || display.clone(),
+            |address| format!("CEP {display}\n{address}"),
+        ),
+        clipboard,
         copied,
     })
 }
@@ -343,6 +378,7 @@ fn formatted_document(input: &str, digits: &str) -> Option<String> {
         return None;
     }
     match (input.trim().split_whitespace().next(), digits.len()) {
+        (Some("/cep"), 8) => Some(format!("{}-{}", &digits[..5], &digits[5..])),
         (Some("/cpf"), 11) => Some(format!(
             "{}.{}.{}-{}",
             &digits[..3],
@@ -607,82 +643,6 @@ fn replace_pet(data: State<'_, Managed>, id: String, target: String) -> Result<(
     Ok(())
 }
 
-fn open_release_page(url: &str) {
-    if std::process::Command::new("xdg-open")
-        .arg(url)
-        .spawn()
-        .is_err()
-    {
-        eprintln!("tanuki: could not open {url}");
-    }
-}
-
-fn check_for_updates(app: &AppHandle) {
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let Ok(updater) = handle.updater() else {
-            return;
-        };
-        let Ok(Some(update)) = updater.check().await else {
-            return;
-        };
-        let version = update.version.clone();
-        if std::env::var_os("APPIMAGE").is_some() {
-            let handle = handle.clone();
-            handle
-                .dialog()
-                .message(format!("Tanuki {version} is available. Update now?"))
-                .title("Tanuki update")
-                .kind(MessageDialogKind::Info)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Update".into(),
-                    "Later".into(),
-                ))
-                .show(move |update_now| {
-                    if !update_now {
-                        return;
-                    }
-                    let handle = handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        if update
-                            .download_and_install(|_, _| {}, || {})
-                            .await
-                            .is_ok()
-                        {
-                            handle.restart();
-                        } else {
-                            handle
-                                .dialog()
-                                .message("The update could not be installed. Download it from the Tanuki release page instead.")
-                                .title("Update failed")
-                                .kind(MessageDialogKind::Error)
-                                .show(|_| {});
-                        }
-                    });
-                });
-        } else {
-            // Debian and RPM installs cannot be replaced in place, so point the
-            // user at the release page instead of downloading an AppImage.
-            handle
-                .dialog()
-                .message(format!(
-                    "Tanuki {version} is available. Open the release page to download it?"
-                ))
-                .title("Tanuki update")
-                .kind(MessageDialogKind::Info)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Open page".into(),
-                    "Later".into(),
-                ))
-                .show(|open| {
-                    if open {
-                        open_release_page("https://github.com/gustawalk/tanuki/releases/latest");
-                    }
-                });
-        }
-    });
-}
-
 #[tauri::command]
 fn hide_palette(app: AppHandle) -> Result<(), String> {
     let window = app
@@ -800,14 +760,16 @@ fn quick_confirmation(input: &str, mut result: CommandResult) -> String {
         .split_whitespace()
         .next();
     let text = result.text.trim();
-    if matches!(command, Some("cpf" | "cnpj" | "uuid")) && !text.contains('\n') {
+    if command == Some("cep") && text.starts_with("CEP ") {
+        format!("{text}\nCEP copied")
+    } else if matches!(command, Some("cpf" | "cnpj" | "cep" | "uuid")) && !text.contains('\n') {
         format!("Copied to clipboard\n{text}")
     } else {
         "Copied to clipboard".into()
     }
 }
 
-fn activity_message(event: &Event) -> Option<(String, String)> {
+fn activity_message(event: &Event) -> Option<String> {
     let source = source_label(&event.source);
     let title = match event.kind {
         Kind::SessionStart => format!("{source} connected"),
@@ -815,14 +777,7 @@ fn activity_message(event: &Event) -> Option<(String, String)> {
         Kind::TurnCompleted | Kind::TaskSucceeded => format!("{source} · {}", event.kind.label()),
         _ => return None,
     };
-    let project = event
-        .project
-        .as_deref()
-        .and_then(|path| std::path::Path::new(path).file_name())
-        .and_then(|name| name.to_str())
-        .unwrap_or(&event.session)
-        .to_owned();
-    Some((title, project))
+    Some(title)
 }
 
 async fn desktop_notification(title: String, body: String) -> Result<(), String> {
@@ -888,7 +843,9 @@ fn run_overlay(
     let mut last_check = std::time::Instant::now() - Duration::from_secs(1);
     let mut announcement = None::<String>;
     let mut balloon = None::<speech::Balloon>;
+    let mut update_announcement = None;
     let mut speech = speech::Speech::default();
+    let mut pending_stops: Vec<(Instant, Event)> = Vec::new();
     let mut work_cadence = speech::Cadence::default();
     let mut fact_cadence = speech::Cadence::default();
     let mut quiet_until = Instant::now();
@@ -912,7 +869,7 @@ fn run_overlay(
             data.mark_activity();
             match action {
                 Action::Pet => {
-                    overlay.react();
+                    overlay.pet(&data.pet);
                     let chatter = &data.store.saved.settings.chatter;
                     let now = Instant::now();
                     if chatter.interaction_lines && now >= quiet_until {
@@ -937,6 +894,12 @@ fn run_overlay(
                     overlay.place_drop(settings, monitor, x, y);
                 }
                 Action::Settings => open(&app, &mut data, "settings"),
+                Action::FlipSprite => {
+                    let settings = &mut next
+                        .get_or_insert_with(|| data.store.saved.clone())
+                        .settings;
+                    settings.flip_sprite = !settings.flip_sprite;
+                }
                 Action::Hide => {
                     next.get_or_insert_with(|| data.store.saved.clone())
                         .settings
@@ -947,6 +910,11 @@ fn run_overlay(
                         .get_or_insert_with(|| data.store.saved.clone())
                         .settings;
                     settings.hidden = !settings.hidden;
+                }
+                Action::UpdateAvailable(version) => {
+                    update_announcement = Some(format!(
+                        "Tanuki {version} is available! Open the App tab to update."
+                    ));
                 }
                 Action::PreviewFact(text) => speech.enqueue(text),
                 Action::TestNotification => {
@@ -983,7 +951,53 @@ fn run_overlay(
                 Instant::now(),
             ));
         }
+        let mut ready = Vec::new();
         for message in server.messages() {
+            match message {
+                Message::Event(event)
+                    if event.kind == Kind::TurnCompleted && event.turn_id.is_some() =>
+                {
+                    if let Some((_, pending)) = pending_stops.iter_mut().find(|(_, pending)| {
+                        pending.source == event.source
+                            && pending.session == event.session
+                            && pending.turn_id == event.turn_id
+                    }) {
+                        if event.reply_preview.is_some() {
+                            pending.reply_preview = event.reply_preview;
+                        }
+                        if event.session_title.is_some() {
+                            pending.session_title = event.session_title;
+                        }
+                    } else {
+                        pending_stops.push((Instant::now() + Duration::from_millis(350), event));
+                    }
+                }
+                Message::Event(event)
+                    if matches!(event.kind, Kind::PromptSubmitted | Kind::SessionEnd) =>
+                {
+                    // Process the end of a turn before a new prompt can mark the same session busy.
+                    pending_stops.retain(|(_, pending)| {
+                        if pending.source == event.source && pending.session == event.session {
+                            ready.push(Message::Event(pending.clone()));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    ready.push(Message::Event(event));
+                }
+                message => ready.push(message),
+            }
+        }
+        pending_stops.retain(|(due, event)| {
+            if Instant::now() >= *due {
+                ready.push(Message::Event(event.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        for message in ready {
             match message {
                 Message::OpenPalette => open(&app, &mut data, "commands"),
                 Message::Event(event) => {
@@ -992,16 +1006,46 @@ fn run_overlay(
                     }
                     data.mark_activity();
                     let saved = next.get_or_insert_with(|| data.store.saved.clone());
-                    saved.absorb(&event, time);
-                    if let Some((title, project)) = activity_message(&event) {
+                    if !saved.absorb(&event, time) {
+                        continue;
+                    }
+                    if let Some(title) = activity_message(&event) {
+                        let session = saved.sessions.iter().find(|session| {
+                            session.source == event.source && session.session == event.session
+                        });
+                        let project = saved.settings.chatter.agent_context(
+                            session
+                                .and_then(|session| session.project.as_deref())
+                                .or(event.project.as_deref()),
+                            session.and_then(|session| session.title.as_deref()),
+                        );
                         let complete =
                             matches!(event.kind, Kind::TurnCompleted | Kind::TaskSucceeded);
+                        let detail = if complete && saved.settings.chatter.agent_reply_previews {
+                            event.reply_preview.as_ref().map_or_else(
+                                || project.clone(),
+                                |reply| {
+                                    if project.is_empty() {
+                                        reply.clone()
+                                    } else {
+                                        format!("{project}\n{reply}")
+                                    }
+                                },
+                            )
+                        } else {
+                            project.clone()
+                        };
+                        let missing_codex_preview = event.source == "codex"
+                            && event.kind == Kind::TurnCompleted
+                            && saved.settings.chatter.agent_reply_previews
+                            && event.reply_preview.is_none();
                         if saved.settings.chatter.agent_updates
+                            && !missing_codex_preview
                             && let Some(text) =
-                                speech.agent(event.kind, source_label(&event.source), &project)
+                                speech.agent(event.kind, source_label(&event.source), &detail)
                         {
                             if complete {
-                                speech.enqueue(text);
+                                speech.enqueue_agent(text, !project.is_empty());
                             } else if Instant::now() >= quiet_until {
                                 let now = Instant::now();
                                 announcement = Some(text);
@@ -1086,10 +1130,23 @@ fn run_overlay(
         if !overlay.is_visible() {
             announcement = None;
         } else if !quick_in_flight && balloon.is_none() {
-            balloon = speech
-                .pop()
-                .or_else(|| announcement.take())
-                .map(|text| speech::Balloon::new(text, now));
+            if let Some(text) = update_announcement.take() {
+                overlay.attention();
+                balloon = Some(speech::Balloon::new(text, now));
+            } else {
+                balloon = speech.pop_balloon(now).or_else(|| {
+                    announcement
+                        .take()
+                        .map(|text| speech::Balloon::new(text, now))
+                });
+            }
+        }
+        if let Some(line) = &mut balloon {
+            line.cap_duration(Duration::from_secs(u64::from(
+                chatter
+                    .balloon_max_seconds
+                    .clamp(1, model::BALLOON_MAX_SECONDS),
+            )));
         }
         let shown_bubble = if quick_in_flight {
             THINKING
@@ -1109,44 +1166,62 @@ fn run_overlay(
             data.pet_revision,
             signals,
             shown_bubble,
+            if quick_in_flight {
+                speech::BalloonStyle::Standard
+            } else {
+                balloon
+                    .as_ref()
+                    .map_or(speech::BalloonStyle::Standard, |line| line.style)
+            },
         );
         let chatter = &settings.chatter;
-        let fact_ready =
-            fact_cadence.ready(chatter.idle_facts.then_some(chatter.fact_interval), now);
-        let can_tell_fact = chatter.idle_facts
+        let idle_ready = fact_cadence.ready(
+            (chatter.idle_facts || chatter.idle_lines).then_some(chatter.fact_interval),
+            now,
+        );
+        let can_talk = (chatter.idle_facts || chatter.idle_lines)
             && !quick_in_flight
+            && balloon.is_none()
+            && announcement.is_none()
             && !working
-            && !signals.asleep
+            && !settings.asleep
             && overlay.is_visible()
             && now >= quiet_until
             && data.last_activity.elapsed() >= Duration::from_secs(10);
         if let Ok((started, result)) = fact_rx.try_recv() {
             pending_fact = false;
-            if can_tell_fact
-                && started == data.last_activity
-                && let Ok(fact) = result
-                && chatter.topics.contains(&fact.topic)
-            {
-                announcement = Some(fact.balloon());
-                quiet_until = now + chatter.fact_interval.delay();
-                data.fact_history.record(&fact);
-                data.last_fact = Some(fact);
+            if can_talk && started == data.last_activity {
+                if let Ok(fact) = result
+                    && chatter.idle_facts
+                    && chatter.topics.contains(&fact.topic)
+                {
+                    announcement = Some(fact.balloon());
+                    data.fact_history.record(&fact);
+                    data.last_fact = Some(fact);
+                } else if chatter.idle_lines {
+                    announcement = Some(speech.idle());
+                }
+                if announcement.is_some() {
+                    quiet_until = now + chatter.fact_interval.delay();
+                }
             }
         }
-        if can_tell_fact
-            && fact_ready
-            && !pending_fact
-            && let Some(topic) = data.fact_history.topic(&chatter.topics)
-        {
-            pending_fact = true;
+        if can_talk && idle_ready && !pending_fact {
             fact_cadence.postpone(chatter.fact_interval, now);
-            let recent = data.fact_history.recent();
-            let idle_since = data.last_activity;
-            let sender = fact_tx.clone();
-            tauri::async_runtime::spawn(async move {
-                let result = facts::fetch(topic, recent).await;
-                let _ = sender.send((idle_since, result));
-            });
+            if chatter.idle_facts
+                && let Some(topic) = data.fact_history.topic(&chatter.topics)
+            {
+                pending_fact = true;
+                let recent = data.fact_history.recent();
+                let idle_since = data.last_activity;
+                let sender = fact_tx.clone();
+                tauri::async_runtime::spawn(async move {
+                    let result = facts::fetch(topic, recent).await;
+                    let _ = sender.send((idle_since, result));
+                });
+            } else if chatter.idle_lines {
+                announcement = Some(speech.idle());
+            }
         }
         if should_yawn && overlay.is_visible() {
             yawned = true;
@@ -1171,13 +1246,14 @@ fn run_overlay(
 }
 
 pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
-    if show && send(Message::OpenPalette).is_ok() {
+    let open_request = || Message::OpenPalette;
+    if show && send(open_request()).is_ok() {
         return Ok(());
     }
     let Some(server) = ipc::Server::bind()? else {
         if show {
             for _ in 0..30 {
-                if send(Message::OpenPalette).is_ok() {
+                if send(open_request()).is_ok() {
                     return Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -1187,7 +1263,6 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let root = app.path().app_local_data_dir()?;
@@ -1228,6 +1303,7 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
                 open(app.handle(), &mut data, "commands");
             }
             app.manage(Mutex::new(data));
+            app.manage(Mutex::new(updates::Updates::new(app.handle())));
             let tray = match tray::Tray::new(app.handle()) {
                 Ok(tray) => Some(tray),
                 Err(error) => {
@@ -1236,7 +1312,7 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             run_overlay(app.handle().clone(), server, overlay, tray);
-            check_for_updates(app.handle());
+            updates::startup(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1250,6 +1326,10 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            hooks::install_agent_hooks,
+            updates::check_app_update,
+            updates::download_app_update,
+            updates::open_app_releases,
             view,
             save_settings,
             save_chatter,

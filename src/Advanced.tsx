@@ -2,14 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { Select } from "./Select";
+import { AgentHookSetup } from "./AgentHookSetup";
 
 type SpeechInterval = { min_seconds: number; max_seconds: number };
 
 export type Chatter = {
+  balloon_max_seconds: number;
   idle_facts: boolean;
+  idle_lines: boolean;
   fact_interval: SpeechInterval;
   topics: string[];
   agent_updates: boolean;
+  agent_reply_previews: boolean;
+  agent_project_folder: boolean;
+  agent_session_title: boolean;
   working_lines: boolean;
   work_interval: SpeechInterval;
   interaction_lines: boolean;
@@ -96,15 +102,27 @@ export function AdvancedPage({ saved, lastFact, refresh }: {
     <form className="settings" onSubmit={apply}>
       <div className="settings-content">
         <section className="settings-wide">
-          <h2>Idle facts</h2>
+          <h2>Speech balloon</h2>
+          <label>Maximum time on screen (seconds)
+            <input type="number" min={1} max={30} step={1} required
+              aria-describedby="balloon-duration-help"
+              value={Number.isNaN(form.balloon_max_seconds) ? "" : form.balloon_max_seconds}
+              onChange={(event) => change("balloon_max_seconds", event.target.valueAsNumber)} />
+          </label>
+          <p className="muted" id="balloon-duration-help">Short messages may close sooner. Hover over the pet or balloon to pause the countdown.</p>
+        </section>
+        <section className="settings-wide">
+          <h2>Idle chatter</h2>
+          <label className="check"><input type="checkbox" checked={form.idle_lines}
+            onChange={(event) => change("idle_lines", event.target.checked)} /> Say occasional idle phrases</label>
           <label className="check"><input type="checkbox" checked={form.idle_facts}
             onChange={(event) => change("idle_facts", event.target.checked)} /> Tell me facts while Tanuki is idle</label>
-          <p className="muted">Tanuki looks for specific details in Wikipedia articles. When a fact is due during sleep, it waits for the pet to wake up.</p>
+          <p className="muted">Tanuki looks for specific details in Wikipedia articles. Idle chatter can appear during automatic naps and pauses when you put the pet to sleep yourself.</p>
           <label>Interest topics<textarea rows={4} value={topicsText} aria-describedby="topic-help"
             placeholder={"Astronomy\nWildlife\nComputing history"}
             onChange={(event) => { setTopicsText(event.target.value); setMessage(""); }} /></label>
           <p className="muted" id="topic-help">Add one topic per line, up to 12. Specific topics such as ocean currents give more relevant results.</p>
-          <IntervalFields label="Time between idle facts" value={form.fact_interval}
+          <IntervalFields label="Time between idle messages" value={form.fact_interval}
             onChange={(value) => change("fact_interval", value)} />
           <Select label="Preview topic" value={previewTopic ?? ""} placeholder="Add a topic to preview"
             options={choices.map((value) => ({ value, label: value }))} onChange={setSelected} />
@@ -122,10 +140,17 @@ export function AdvancedPage({ saved, lastFact, refresh }: {
             }}>Copy Wikipedia source link</button>
           </div>}
         </section>
+        <AgentHookSetup />
         <section className="settings-wide">
           <h2>Activity speech</h2>
           <label className="check"><input type="checkbox" checked={form.agent_updates}
             onChange={(event) => change("agent_updates", event.target.checked)} /> Announce agent activity in the balloon</label>
+          <label className="check"><input type="checkbox" checked={form.agent_project_folder}
+            onChange={(event) => change("agent_project_folder", event.target.checked)} /> Show project folder in agent notifications</label>
+          <label className="check"><input type="checkbox" checked={form.agent_session_title}
+            onChange={(event) => change("agent_session_title", event.target.checked)} /> Show session name in agent notifications</label>
+          <label className="check"><input type="checkbox" checked={form.agent_reply_previews}
+            onChange={(event) => change("agent_reply_previews", event.target.checked)} /> Include a short reply preview in the balloon and Inbox</label>
           <label className="check"><input type="checkbox" checked={form.working_lines}
             onChange={(event) => change("working_lines", event.target.checked)} /> Say occasional phrases while an agent works</label>
           <IntervalFields label="Time between activity phrases" value={form.work_interval}

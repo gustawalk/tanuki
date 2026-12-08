@@ -8,7 +8,7 @@ import starterPrompt from "./pet-starter-prompt.txt?raw";
 
 const states: Record<Animation, string> = {
   idle: "Idle", working: "Working", attention: "Attention",
-  tired: "Tired", sleep: "Sleep", happy: "Happy",
+  tired: "Yawn once", idle_tired: "Drowsy idle", sleep: "Sleep", "sleep-1": "Sleep variant 1", happy: "Happy", petting: "Petting", "play-1": "Play variant 1", "play-2": "Play variant 2",
 };
 const stateOptions = animations.map((value) => ({ value, label: states[value] }));
 const archiveLimit = 16 * 1024 * 1024;
@@ -198,7 +198,7 @@ export function PetsPage({ installed, activeId, refresh }: {
           <h3>{candidate?.name ?? sheet?.name ?? id}</h3>
           <p className="muted">{candidate ? candidate.id : id === activeId ? "On your desktop" : "Installed"}</p>
           <Select label="Preview animation" value={state} options={stateOptions} onChange={setState} />
-          {sheet?.fallback && <p className="muted">This pack uses Idle for this state.</p>}
+          {sheet?.fallback && <p className="muted">{state === "idle_tired" ? "During drowsy idle, Tanuki holds the end of the yawn if this pack has one." : "This pack does not provide this animation."}</p>}
         </div>
       </div>
       {candidate && installed.some((id) => id !== "tanuki") && <div className="pet-remove">
