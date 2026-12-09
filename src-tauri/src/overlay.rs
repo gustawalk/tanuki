@@ -270,7 +270,7 @@ impl Output {
 
 #[derive(Clone, Deserialize)]
 struct WorkspaceId {
-    id: i32,
+    id: Option<i32>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -420,8 +420,8 @@ impl Overlay {
                     })?;
                 let fullscreen = layout.workspaces.iter().any(|workspace| {
                     workspace.fullscreen
-                        && (workspace.id == output.active_workspace.id
-                            || workspace.id == output.special_workspace.id)
+                        && (Some(workspace.id) == output.active_workspace.id
+                            || Some(workspace.id) == output.special_workspace.id)
                 });
                 Some(Target {
                     info: MonitorInfo {
