@@ -371,6 +371,8 @@ type CommandForm = Omit<CustomCommand, "args"> & { arguments: string; key: numbe
 
 function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => Promise<void>; openPets: () => void }) {
   const [form, setForm] = useState(view.settings);
+  const [sizeDraft, setSizeDraft] = useState<string | null>(null);
+  const [speedDraft, setSpeedDraft] = useState<string | null>(null);
   const [section, setSection] = useState<(typeof settingsSections)[number]>("Appearance");
   const [showMoreIcons, setShowMoreIcons] = useState(false);
   const [notificationStatus, setNotificationStatus] = useState("");
@@ -503,15 +505,30 @@ function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => 
           options={view.monitors.map(({ id, name }) => ({ value: id, label: name }))}
           onChange={(value) => patch("monitor", value)} />
         <div className="fields">
-          <label>Pet size (×)<input type="number" min={48 / defaultPetSize} max={384 / defaultPetSize}
-            step="0.1" placeholder="1" value={Number.isNaN(form.size) ? "" : (form.size / defaultPetSize).toFixed(1)}
+          <label>Pet size (×)<input type="number" min={0.4} max={384 / defaultPetSize}
+            step="0.1" placeholder="1" value={sizeDraft ?? (form.size / defaultPetSize).toFixed(1)}
             aria-describedby="pet-size-help"
-            onBlur={(event) => { if (!event.target.value && !event.target.validity.badInput) patch("size", defaultPetSize); }}
-            onChange={(event) => patch("size", event.target.valueAsNumber * defaultPetSize)} />
+            onBlur={(event) => {
+              if (event.target.validity.badInput) return;
+              const value = event.target.value ? Math.round(event.target.valueAsNumber * 10) / 10 : 1;
+              patch("size", value * defaultPetSize);
+              setSizeDraft(null);
+            }}
+            onChange={(event) => {
+              setSizeDraft(event.target.value);
+              patch("size", event.target.valueAsNumber * defaultPetSize);
+            }} />
             <small id="pet-size-help" className="muted">1× is the original size.</small></label>
-          <label>Animation speed (×)<input type="number" min={0.25} max={3} step="any" placeholder={String(defaultPetSpeed)} value={Number.isNaN(form.speed) ? "" : form.speed}
-            onBlur={(event) => { if (!event.target.value && !event.target.validity.badInput) patch("speed", defaultPetSpeed); }}
-            onChange={(event) => patch("speed", event.target.valueAsNumber)} /></label>
+          <label>Animation speed (×)<input type="number" min={0.25} max={3} step="any" placeholder={String(defaultPetSpeed)} value={speedDraft ?? form.speed}
+            onBlur={(event) => {
+              if (event.target.validity.badInput) return;
+              patch("speed", event.target.value ? event.target.valueAsNumber : defaultPetSpeed);
+              setSpeedDraft(null);
+            }}
+            onChange={(event) => {
+              setSpeedDraft(event.target.value);
+              patch("speed", event.target.valueAsNumber);
+            }} /></label>
         </div>
         <label className="check"><input type="checkbox" checked={form.hidden}
           onChange={(event) => patch("hidden", event.target.checked)} /> Hide pet</label>
