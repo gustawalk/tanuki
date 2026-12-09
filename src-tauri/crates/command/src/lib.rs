@@ -27,7 +27,11 @@ macro_rules! entries {
 }
 
 pub const CATALOG: &[Entry] = entries![
-    ("jp", "/jp <word|phrase|quiz|answer N>", "Look up Japanese or get a beginner quiz"),
+    (
+        "jp",
+        "/jp <word|phrase|quiz|answer N>",
+        "Look up Japanese or get a beginner quiz"
+    ),
     (
         "fact",
         "/fact [topic]",

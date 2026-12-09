@@ -23,7 +23,14 @@ unsafe extern "C" {
     fn tanuki_overlay_command_finished(succeeded: c_int);
     fn tanuki_overlay_holding_balloon() -> c_int;
     fn tanuki_overlay_set_theme(theme: c_int);
-    fn tanuki_overlay_sheet(bytes: *const u8, length: usize, frames: c_int, width: c_int, height: c_int, extent: c_int);
+    fn tanuki_overlay_sheet(
+        bytes: *const u8,
+        length: usize,
+        frames: c_int,
+        width: c_int,
+        height: c_int,
+        extent: c_int,
+    );
     fn tanuki_overlay_update(
         monitor: *mut gdk::ffi::GdkMonitor,
         left: c_int,

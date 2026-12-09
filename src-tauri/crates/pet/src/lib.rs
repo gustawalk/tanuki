@@ -543,17 +543,11 @@ mod tests {
                 "frame_height": 1, "frames": 32, "frame_ms": 200}}
         });
         assert!(
-            Pet::from_archive(&archive_with_png(
-                manifest.clone(),
-                &one_pixel_frames(32)
-            ))
-            .is_ok()
+            Pet::from_archive(&archive_with_png(manifest.clone(), &one_pixel_frames(32))).is_ok()
         );
         let mut too_many = manifest;
         too_many["animations"]["idle"]["frames"] = 33.into();
-        assert!(
-            Pet::from_archive(&archive_with_png(too_many, &one_pixel_frames(33))).is_err()
-        );
+        assert!(Pet::from_archive(&archive_with_png(too_many, &one_pixel_frames(33))).is_err());
 
         let draft = |frames: u32, png: &[u8]| {
             let header = serde_json::to_vec(&serde_json::json!({

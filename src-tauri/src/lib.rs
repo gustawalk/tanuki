@@ -900,7 +900,9 @@ fn run_overlay(
                 }
                 Action::Settings => open(&app, &mut data, "settings"),
                 Action::Resize(direction) => {
-                    let settings = &mut next.get_or_insert_with(|| data.store.saved.clone()).settings;
+                    let settings = &mut next
+                        .get_or_insert_with(|| data.store.saved.clone())
+                        .settings;
                     let tenths = (settings.size * 10 / 128 + direction).clamp(4, 30);
                     settings.size = ((tenths * 128 + 5) / 10).clamp(48, 384);
                 }
@@ -1122,12 +1124,9 @@ fn run_overlay(
         let now = Instant::now();
         let pet_asleep = saved.settings.asleep || ambient == Ambient::Asleep;
         let queued_message = speech.has_pending();
-        if balloon
-            .as_mut()
-            .is_some_and(|line| {
-                !line.advance(now, overlay.holding_balloon() || pet_asleep, queued_message)
-            })
-        {
+        if balloon.as_mut().is_some_and(|line| {
+            !line.advance(now, overlay.holding_balloon() || pet_asleep, queued_message)
+        }) {
             balloon = None;
         }
         let ready_to_speak = now >= quiet_until && balloon.is_none() && announcement.is_none();
