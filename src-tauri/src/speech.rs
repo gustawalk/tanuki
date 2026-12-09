@@ -35,18 +35,13 @@ pub enum BalloonStyle {
     AgentReply,
 }
 
-/// Extra time a hovered balloon may stay up before it expires anyway.
-const HOVER_GRACE: Duration = Duration::from_secs(5);
-
 pub struct Balloon {
     pub text: String,
     pub style: BalloonStyle,
     /// Unpaused display time left, used while the pointer reads the balloon.
     remaining: Duration,
-    /// Display time left regardless of hover, used to decide replacement.
-    base_remaining: Duration,
-    /// Hover time already spent pausing the display.
-    hover_paused: Duration,
+    /// Wall-clock time until a queued message may replace this one.
+    replace_after: Duration,
     updated_at: Instant,
 }
 
@@ -58,34 +53,27 @@ impl Balloon {
             text,
             style: BalloonStyle::Standard,
             remaining,
-            base_remaining: remaining,
-            hover_paused: Duration::ZERO,
+            replace_after: remaining,
             updated_at: now,
         }
     }
 
     pub fn cap_duration(&mut self, limit: Duration) {
         self.remaining = self.remaining.min(limit);
-        self.base_remaining = self.base_remaining.min(limit);
+        self.replace_after = self.replace_after.min(limit);
     }
 
     /// Advances the balloon timers.
     ///
-    /// Hovering pauses the countdown for a short grace period so the message can
-    /// be read, but it never keeps the balloon up forever. When `replace` is set
-    /// and the base display time has already elapsed, a queued message wins and
-    /// the balloon expires even while the pointer is still over it.
+    /// Hovering pauses normal expiry, but a queued message may replace this one
+    /// after its full display duration has elapsed.
     pub fn advance(&mut self, now: Instant, hovered: bool, replace: bool) -> bool {
         let elapsed = now.saturating_duration_since(self.updated_at);
         self.updated_at = now;
-        self.base_remaining = self.base_remaining.saturating_sub(elapsed);
-        if replace && self.base_remaining.is_zero() {
+        self.replace_after = self.replace_after.saturating_sub(elapsed);
+        if replace && self.replace_after.is_zero() {
             self.remaining = Duration::ZERO;
-        } else if hovered {
-            let pause = elapsed.min(HOVER_GRACE.saturating_sub(self.hover_paused));
-            self.hover_paused += pause;
-            self.remaining = self.remaining.saturating_sub(elapsed - pause);
-        } else {
+        } else if !hovered {
             self.remaining = self.remaining.saturating_sub(elapsed);
         }
         !self.remaining.is_zero()
@@ -267,22 +255,21 @@ mod tests {
     }
 
     #[test]
-    fn queued_message_replaces_an_expired_balloon_while_hovered() {
+    fn queued_message_replaces_a_balloon_after_its_display_time_even_while_hovered() {
         let now = Instant::now();
         let mut balloon = Balloon::new("Timer set for 10 seconds.".into(), now);
-        let base = balloon.base_remaining;
-        assert!(balloon.advance(now + base - Duration::from_millis(1), true, true));
-        assert!(!balloon.advance(now + base, true, true));
+        let duration = balloon.replace_after;
+        assert!(balloon.advance(now + duration - Duration::from_millis(1), true, true));
+        assert!(!balloon.advance(now + duration, true, true));
     }
 
     #[test]
-    fn hovering_does_not_hold_a_balloon_past_its_grace_period() {
+    fn hovering_keeps_a_balloon_visible_until_pointer_leaves() {
         let now = Instant::now();
         let mut balloon = Balloon::new("Hi!".into(), now);
-        let base = balloon.base_remaining;
-        let almost = base + HOVER_GRACE - Duration::from_millis(1);
-        assert!(balloon.advance(now + almost, true, false));
-        assert!(!balloon.advance(now + base + HOVER_GRACE, true, false));
+        let duration = balloon.replace_after;
+        assert!(balloon.advance(now + duration + Duration::from_secs(60), true, false));
+        assert!(!balloon.advance(now + duration * 2 + Duration::from_secs(60), false, false));
     }
 
     #[test]

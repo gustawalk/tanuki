@@ -1120,10 +1120,13 @@ fn run_overlay(
             tray.update(saved.settings.tray_icon, saved.settings.hidden);
         }
         let now = Instant::now();
+        let pet_asleep = saved.settings.asleep || ambient == Ambient::Asleep;
         let queued_message = speech.has_pending();
         if balloon
             .as_mut()
-            .is_some_and(|line| !line.advance(now, overlay.holding_balloon(), queued_message))
+            .is_some_and(|line| {
+                !line.advance(now, overlay.holding_balloon() || pet_asleep, queued_message)
+            })
         {
             balloon = None;
         }
@@ -1140,7 +1143,7 @@ fn run_overlay(
         }
         if !overlay.is_visible() {
             announcement = None;
-        } else if !quick_in_flight && balloon.is_none() {
+        } else if !quick_in_flight && !pet_asleep && balloon.is_none() {
             if let Some(text) = update_announcement.take() {
                 overlay.attention();
                 balloon = Some(speech::Balloon::new(text, now));
@@ -1159,7 +1162,9 @@ fn run_overlay(
                     .clamp(1, model::BALLOON_MAX_SECONDS),
             )));
         }
-        let shown_bubble = if quick_in_flight {
+        let shown_bubble = if pet_asleep {
+            ""
+        } else if quick_in_flight {
             THINKING
         } else {
             balloon.as_ref().map_or("", |line| line.text.as_str())
@@ -1195,6 +1200,7 @@ fn run_overlay(
             && balloon.is_none()
             && announcement.is_none()
             && !working
+            && ambient == Ambient::Awake
             && !settings.asleep
             && overlay.is_visible()
             && now >= quiet_until
