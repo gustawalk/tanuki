@@ -6,11 +6,12 @@ use std::{
     io::{Cursor, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
+    sync::Arc,
 };
 
-pub const MAX_ARCHIVE: usize = 16 * 1024 * 1024;
-const MAX_SHEET: usize = 8 * 1024 * 1024;
-const MAX_TOTAL: usize = 32 * 1024 * 1024;
+pub const MAX_ARCHIVE: usize = 64 * 1024 * 1024;
+const MAX_SHEET: usize = 16 * 1024 * 1024;
+const MAX_TOTAL: usize = 64 * 1024 * 1024;
 const MAX_MANIFEST: usize = 16 * 1024;
 pub const DEFAULT_ID: &str = "tanuki";
 
@@ -73,7 +74,7 @@ struct Manifest {
 
 #[derive(Clone)]
 pub struct Animation {
-    pub png: Vec<u8>,
+    pub png: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
     pub frames: u32,
@@ -129,17 +130,14 @@ fn validate_png(bytes: &[u8], sheet: &Sheet) -> Result<(), String> {
             sheet.file
         ));
     }
-    let mut buffer = vec![0; reader.output_buffer_size()];
-    reader
-        .next_frame(&mut buffer)
-        .map_err(|err| err.to_string())?;
+    while reader.next_row().map_err(|err| err.to_string())?.is_some() {}
     reader.finish().map_err(|err| err.to_string())
 }
 
 impl Pet {
     pub fn from_archive(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() > MAX_ARCHIVE {
-            return Err("Pet archives must be at most 16 MiB".into());
+            return Err("Pet archives must be at most 64 MiB".into());
         }
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|err| err.to_string())?;
         // Allow one extra sheet so packs with the retired sleep-2 still load.
@@ -172,7 +170,7 @@ impl Pet {
             if entry.size() > limit as u64 {
                 return Err(format!("{name} exceeds its size limit"));
             }
-            let mut data = Vec::new();
+            let mut data = Vec::with_capacity(entry.size() as usize + 1);
             entry
                 .take(limit as u64 + 1)
                 .read_to_end(&mut data)
@@ -181,7 +179,7 @@ impl Pet {
             if data.len() > limit || total > MAX_TOTAL {
                 return Err("The extracted files exceed their size limit".into());
             }
-            files.insert(name, data);
+            files.insert(name, Arc::new(data));
         }
         let manifest: Manifest = serde_json::from_slice(
             &files
@@ -203,14 +201,15 @@ impl Pet {
         let mut animations = BTreeMap::new();
         let mut used = BTreeSet::new();
         for (state, sheet) in manifest.animations {
-            if !(1..=256).contains(&sheet.frame_width)
-                || !(1..=256).contains(&sheet.frame_height)
-                || !(1..=64).contains(&sheet.frames)
-                || sheet.frame_width * sheet.frames > 8192
+            if !(1..=1024).contains(&sheet.frame_width)
+                || !(1..=1024).contains(&sheet.frame_height)
+                || !(1..=32).contains(&sheet.frames)
+                || sheet.frame_width * sheet.frames > 32768
+                || sheet.frame_width * sheet.frames * sheet.frame_height > 33_554_432
                 || !(16..=5000).contains(&sheet.frame_ms)
             {
                 return Err(format!(
-                    "Invalid frame size, count, or timing for {}",
+                    "Invalid frame size, count, or timing for {} (max 32 frames, 1024×1024 per frame, 32768 px sheet width, 33554432 px sheet area)",
                     sheet.file
                 ));
             }
@@ -258,7 +257,7 @@ impl Pet {
     pub fn preview(&self, state: State) -> Preview {
         let (animation, actual) = self.animation(state);
         Preview {
-            png: STANDARD.encode(&animation.png),
+            png: STANDARD.encode(animation.png.as_slice()),
             width: animation.width,
             height: animation.height,
             frames: animation.frames,
@@ -288,7 +287,7 @@ struct DraftSheet {
 /// Build a pack from a length-prefixed UTF-8 header followed by its PNG files.
 pub fn build_archive(payload: &[u8]) -> Result<Vec<u8>, String> {
     if payload.len() > MAX_ARCHIVE {
-        return Err("The combined upload must be at most 16 MiB".into());
+        return Err("The combined upload must be at most 64 MiB".into());
     }
     let (header, body) = payload
         .split_at_checked(4)
@@ -330,7 +329,7 @@ pub fn build_archive(payload: &[u8]) -> Result<Vec<u8>, String> {
             .ok_or("A PNG upload is incomplete")?;
         pngs = remaining;
         if png.len() > MAX_SHEET {
-            return Err("Each spritesheet must be at most 8 MiB".into());
+            return Err("Each spritesheet must be at most 16 MiB".into());
         }
         let stem = match draft.state {
             State::Idle => "idle",
@@ -346,8 +345,8 @@ pub fn build_archive(payload: &[u8]) -> Result<Vec<u8>, String> {
             State::PlayOne => "play-1",
             State::PlayTwo => "play-2",
         };
-        if !(1..=64).contains(&draft.frames) || !(16..=5000).contains(&draft.frame_ms) {
-            return Err(format!("{stem} needs 1–64 frames and 16–5000 ms per frame"));
+        if !(1..=32).contains(&draft.frames) || !(16..=5000).contains(&draft.frame_ms) {
+            return Err(format!("{stem} needs 1–32 frames and 16–5000 ms per frame"));
         }
         let decoder =
             png::Decoder::new_with_limits(Cursor::new(png), png::Limits { bytes: MAX_TOTAL });
@@ -357,12 +356,13 @@ pub fn build_archive(payload: &[u8]) -> Result<Vec<u8>, String> {
         let info = reader.info();
         let frame_width = info.width / draft.frames;
         if info.width % draft.frames != 0
-            || info.width > 8192
-            || !(1..=256).contains(&frame_width)
-            || !(1..=256).contains(&info.height)
+            || info.width > 32768
+            || u64::from(info.width) * u64::from(info.height) > 33_554_432
+            || !(1..=1024).contains(&frame_width)
+            || !(1..=1024).contains(&info.height)
         {
             return Err(format!(
-                "{stem}: divide the sheet into equal horizontal frames of at most 256 × 256 pixels"
+                "{stem}: each frame must be 1–1024 × 1–1024 px, the sheet at most 32768 px wide, and at most 33554432 px total"
             ));
         }
         let file = format!("{stem}.png");
@@ -388,7 +388,7 @@ pub fn build_archive(payload: &[u8]) -> Result<Vec<u8>, String> {
     serde_json::to_writer(&mut zip, &manifest).map_err(|err| err.to_string())?;
     let bytes = zip.finish().map_err(|err| err.to_string())?.into_inner();
     if bytes.len() > MAX_ARCHIVE {
-        return Err("Pet archives must be at most 16 MiB".into());
+        return Err("Pet archives must be at most 64 MiB".into());
     }
     Ok(bytes)
 }
@@ -443,7 +443,7 @@ pub fn read_archive(path: &Path) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(|err| err.to_string())?;
     if bytes.len() > MAX_ARCHIVE {
-        return Err("Pet archives must be at most 16 MiB".into());
+        return Err("Pet archives must be at most 64 MiB".into());
     }
     Ok(bytes)
 }
@@ -466,6 +466,34 @@ mod tests {
             zip.finish().unwrap();
         }
         data
+    }
+
+    fn archive_with_png(manifest: serde_json::Value, png: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(Cursor::new(&mut data));
+            let options = zip::write::FileOptions::default();
+            zip.start_file("manifest.json", options).unwrap();
+            zip.write_all(manifest.to_string().as_bytes()).unwrap();
+            zip.start_file("idle.png", options).unwrap();
+            zip.write_all(png).unwrap();
+            zip.finish().unwrap();
+        }
+        data
+    }
+
+    fn one_pixel_frames(frames: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, frames, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer
+                .write_image_data(&vec![0; frames as usize * 4])
+                .unwrap();
+        }
+        png
     }
 
     #[test]
@@ -496,7 +524,7 @@ mod tests {
         let header = serde_json::to_vec(&draft).unwrap();
         let mut packet = (header.len() as u32).to_le_bytes().to_vec();
         packet.extend(header);
-        packet.extend(png);
+        packet.extend_from_slice(png);
         let pet = Pet::from_archive(&build_archive(&packet).unwrap()).unwrap();
         assert_eq!(pet.id, "studio-pet");
         let idle = pet.animation(State::Idle).0;
@@ -505,6 +533,45 @@ mod tests {
             (48, 40, 6, 180)
         );
         assert!(build_archive(&packet[..packet.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn frame_count_is_capped_at_32() {
+        let manifest = serde_json::json!({
+            "version": 1, "id": "frame-cap", "name": "Frame cap",
+            "animations": {"idle": {"file": "idle.png", "frame_width": 1,
+                "frame_height": 1, "frames": 32, "frame_ms": 200}}
+        });
+        assert!(
+            Pet::from_archive(&archive_with_png(
+                manifest.clone(),
+                &one_pixel_frames(32)
+            ))
+            .is_ok()
+        );
+        let mut too_many = manifest;
+        too_many["animations"]["idle"]["frames"] = 33.into();
+        assert!(
+            Pet::from_archive(&archive_with_png(too_many, &one_pixel_frames(33))).is_err()
+        );
+
+        let draft = |frames: u32, png: &[u8]| {
+            let header = serde_json::to_vec(&serde_json::json!({
+                "id": "frame-cap", "name": "Frame cap",
+                "animations": [{"state": "idle", "frames": frames,
+                    "frame_ms": 200, "bytes": png.len()}]
+            }))
+            .unwrap();
+            let mut packet = (header.len() as u32).to_le_bytes().to_vec();
+            packet.extend(header);
+            packet.extend_from_slice(png);
+            packet
+        };
+        let png = one_pixel_frames(32);
+        let built = build_archive(&draft(32, &png)).unwrap();
+        assert!(Pet::from_archive(&built).is_ok());
+        let png = one_pixel_frames(33);
+        assert!(build_archive(&draft(33, &png)).is_err());
     }
 
     #[test]

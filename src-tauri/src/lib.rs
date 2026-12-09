@@ -506,7 +506,7 @@ async fn preview_archive(
         return Err("The pet archive upload is missing".into());
     };
     if bytes.len() > tanuki_pet::MAX_ARCHIVE {
-        return Err("Pet archives must be at most 16 MiB".into());
+        return Err("Pet archives must be at most 64 MiB".into());
     }
     prepare_pet(&app, bytes.clone(), false).await
 }
@@ -520,7 +520,7 @@ async fn create_pet_pack(
         return Err("The PNG upload is missing".into());
     };
     if bytes.len() > tanuki_pet::MAX_ARCHIVE {
-        return Err("The combined upload must be at most 16 MiB".into());
+        return Err("The combined upload must be at most 64 MiB".into());
     }
     prepare_pet(&app, bytes.clone(), true).await
 }

@@ -11,8 +11,8 @@ const states: Record<Animation, string> = {
   tired: "Yawn once", idle_tired: "Drowsy idle", sleep: "Sleep", "sleep-1": "Sleep variant 1", happy: "Happy", petting: "Petting", "play-1": "Play variant 1", "play-2": "Play variant 2",
 };
 const stateOptions = animations.map((value) => ({ value, label: states[value] }));
-const archiveLimit = 16 * 1024 * 1024;
-const sheetLimit = 8 * 1024 * 1024;
+const archiveLimit = 64 * 1024 * 1024;
+const sheetLimit = 16 * 1024 * 1024;
 type Candidate = { id: string; name: string };
 type DraftSheet = { file?: File; frames: number; frame_ms: number };
 const sheetDefaults = { frames: 6, frame_ms: 180 };
@@ -41,6 +41,7 @@ export function PetsPage({ installed, activeId, refresh }: {
   const [remove, setRemove] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
+  const importedPreview = useRef<Sheet | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const sheetInputs = useRef<Partial<Record<Animation, HTMLInputElement | null>>>({});
   const alive = useRef(true);
@@ -56,7 +57,10 @@ export function PetsPage({ installed, activeId, refresh }: {
   }, []);
 
   useEffect(() => {
+    const prepared = importedPreview.current;
+    importedPreview.current = null;
     if (section !== "library") return;
+    if (prepared && candidate && state === "idle" && prepared === sheet) return;
     let active = true;
     setSheet(null);
     invoke<Sheet>("pet_preview", { state, candidate: !!candidate, id }).then((image) => {
@@ -94,12 +98,26 @@ export function PetsPage({ installed, activeId, refresh }: {
 
   function load(file: File) {
     return operation(async () => {
-      if (file.size > archiveLimit) throw new Error("Pet archives must be at most 16 MiB.");
+      if (file.size > archiveLimit) throw new Error("Pet archives must be at most 64 MiB.");
+      setFeedback("Reading " + file.name + "…");
+      await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+      if (!alive.current) return;
       const bytes = await file.arrayBuffer();
       if (!alive.current) return;
-      setCandidate(null);
+      setFeedback("Checking animation sheets…");
       const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-      showCandidate(await invoke<Candidate>("preview_archive", bytes, { headers: { "x-tanuki-extension": extension } }));
+      const pack = await invoke<Candidate>("preview_archive", bytes, { headers: { "x-tanuki-extension": extension } });
+      if (!alive.current) return;
+      setFeedback("Preparing preview…");
+      const preview = await invoke<Sheet>("pet_preview", { state: "idle", candidate: true, id: pack.id });
+      const image = new Image();
+      image.src = "data:image/png;base64," + preview.png;
+      await image.decode();
+      if (!alive.current) return;
+      showCandidate(pack);
+      importedPreview.current = preview;
+      setSheet(preview);
+      setFeedback("Pack ready to preview.");
     });
   }
 
@@ -115,13 +133,13 @@ export function PetsPage({ installed, activeId, refresh }: {
         return item?.file ? [{ state, file: item.file, frames: item.frames, frame_ms: item.frame_ms }] : [];
       });
       if (!draft.idle?.file) throw new Error("Attach an idle PNG.");
-      if (files.some(({ file }) => file.size > sheetLimit)) throw new Error("Each PNG must be at most 8 MiB.");
+      if (files.some(({ file }) => file.size > sheetLimit)) throw new Error("Each PNG must be at most 16 MiB.");
       const metadata = new TextEncoder().encode(JSON.stringify({
         id: packId, name: name.trim(),
         animations: files.map(({ state, file, frames, frame_ms }) => ({ state, frames, frame_ms, bytes: file.size })),
       }));
       const size = files.reduce((sum, { file }) => sum + file.size, 4 + metadata.length);
-      if (size > archiveLimit) throw new Error("The combined upload must be at most 16 MiB.");
+      if (size > archiveLimit) throw new Error("The combined upload must be at most 64 MiB.");
       const packet = new Uint8Array(size);
       new DataView(packet.buffer).setUint32(0, metadata.length, true);
       packet.set(metadata, 4);
@@ -159,7 +177,7 @@ export function PetsPage({ installed, activeId, refresh }: {
         </div>
       </div>
       <div className="fields">
-        <label>Frames<input type="number" min={1} max={64} required value={Number.isNaN(item.frames) ? "" : item.frames}
+        <label>Frames<input type="number" min={1} max={32} required value={Number.isNaN(item.frames) ? "" : item.frames}
           onChange={(event) => updateDraft(animation, { frames: event.currentTarget.valueAsNumber })} /></label>
         <label>Time per frame (ms)<input type="number" min={16} max={5000} required
           value={Number.isNaN(item.frame_ms) ? "" : item.frame_ms}
@@ -176,7 +194,7 @@ export function PetsPage({ installed, activeId, refresh }: {
       <button type="button" aria-pressed={section === "library"} disabled={busy} onClick={() => setSection("library")}>My pets</button>
       <button type="button" aria-pressed={section === "create"} disabled={busy} onClick={() => setSection("create")}>Create a pet</button>
     </div>
-    <p role="status" className="muted">{busy ? "Working…" : feedback}</p>
+    <p role="status" className="muted">{busy && <progress aria-label="Pet operation in progress" style={{width: "4rem", marginRight: "0.6rem"}} />}{busy ? feedback || "Working…" : error ? "" : feedback}</p>
     {error && <p className="error" role="alert">{error}</p>}
     {section === "library" ? <section className="pet-card">
       <div className="row pet-card-heading">
