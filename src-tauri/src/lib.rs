@@ -2,6 +2,7 @@ mod cep;
 mod facts;
 mod hooks;
 mod ipc;
+mod japanese;
 mod model;
 mod overlay;
 mod remote;
@@ -43,6 +44,7 @@ struct AppData {
     candidate: Option<Candidate>,
     preview_generation: u64,
     say: SayRotation,
+    japanese: japanese::Quiz,
     fact_history: facts::History,
     recent_jokes: std::collections::VecDeque<u32>,
     last_fact: Option<facts::Fact>,
@@ -260,6 +262,13 @@ async fn execute_command(
     let mut cep_address = None;
     let text = match request {
         Request::Text(text) => text,
+        Request::Japanese(term) => {
+            let practice = state.lock().unwrap().japanese.practice(&term);
+            match practice {
+                Some(result) => result?,
+                None => japanese::lookup(term).await?,
+            }
+        }
         Request::Cep { state, prefix } => {
             let (digits, address) = cep::find(state, prefix).await?;
             cep_address = Some(address);
@@ -1289,6 +1298,7 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
                 candidate: None,
                 preview_generation: 0,
                 say: SayRotation::default(),
+                japanese: japanese::Quiz::default(),
                 fact_history: facts::History::default(),
                 recent_jokes: std::collections::VecDeque::new(),
                 last_fact: None,

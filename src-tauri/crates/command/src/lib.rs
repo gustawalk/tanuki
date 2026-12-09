@@ -27,6 +27,7 @@ macro_rules! entries {
 }
 
 pub const CATALOG: &[Entry] = entries![
+    ("jp", "/jp <word|phrase|quiz|answer N>", "Look up Japanese or get a beginner quiz"),
     (
         "fact",
         "/fact [topic]",
@@ -146,6 +147,7 @@ pub const CEP_STATES: &[(&str, &str)] = &[
 ];
 
 pub enum Request {
+    Japanese(String),
     Cep {
         state: Option<&'static str>,
         prefix: Option<String>,
@@ -242,6 +244,12 @@ pub fn evaluate(
         }
     };
     let output = match name {
+        "jp" => {
+            if tail.is_empty() {
+                return Err("Usage: /jp <word or phrase> | /jp quiz".into());
+            }
+            return Ok(Request::Japanese(tail.to_owned()));
+        }
         "say" => {
             let topic = if tail.is_empty() {
                 None

@@ -9,6 +9,7 @@ static LOOKUP_SLOTS: Semaphore = Semaphore::const_new(2);
 #[derive(Clone, Copy)]
 pub enum Provider {
     Wikipedia,
+    Jisho,
     JokeApi,
     ViaCep {
         uf: &'static str,
@@ -20,6 +21,7 @@ impl Provider {
     fn url(self) -> String {
         match self {
             Self::Wikipedia => "https://en.wikipedia.org/w/api.php".into(),
+            Self::Jisho => "https://jisho.org/api/v1/search/words".into(),
             Self::JokeApi => {
                 "https://v2.jokeapi.dev/joke/Programming,Pun?safe-mode&lang=en&amount=8&blacklistFlags=nsfw,religious,political,racist,sexist,explicit".into()
             }
@@ -30,6 +32,7 @@ impl Provider {
     fn name(self) -> &'static str {
         match self {
             Self::Wikipedia => "Wikipedia",
+            Self::Jisho => "Jisho",
             Self::JokeApi => "JokeAPI",
             Self::ViaCep { .. } => "ViaCEP",
         }
