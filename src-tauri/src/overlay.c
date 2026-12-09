@@ -24,6 +24,7 @@ static Action action_callback;
 static Submit submit_callback;
 static Complete complete_callback;
 static GdkRectangle entry_bounds, menu_bounds, bubble_bounds;
+static int bubble_content_height, bubble_viewport_height, bubble_scroll;
 static gboolean pointer_inside_surface;
 static double pointer_x, pointer_y;
 static guint dismiss_timeout;
@@ -164,10 +165,8 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
         PangoFontDescription *font = pango_font_description_from_string("Sans Medium 10");
         pango_layout_set_font_description(layout, font);
         pango_font_description_free(font);
-        pango_layout_set_width(layout, (width - 28) * PANGO_SCALE);
+        pango_layout_set_width(layout, (width - 40) * PANGO_SCALE);
         pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
-        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-        pango_layout_set_height(layout, address ? -9 : (style != BUBBLE_STANDARD || g_str_has_prefix(text, "Wikipedia · ")) ? -7 : -3);
         const char *detail = strchr(text, '\n');
         if (detail) {
             PangoAttrList *styles = pango_attr_list_new();
@@ -202,7 +201,10 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
         }
         int height;
         pango_layout_get_pixel_size(layout, NULL, &height);
-        int body = height + 22;
+        bubble_content_height = height;
+        int body = MIN(height + 22, 190);
+        bubble_viewport_height = body - 22;
+        bubble_scroll = CLAMP(bubble_scroll, 0, MAX(0, bubble_content_height - bubble_viewport_height));
         int above = y - body - 12;
         int below = y + size + 12;
         gboolean on_top = above >= 4;
@@ -244,12 +246,47 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
         gdk_cairo_set_source_rgba(cr, &bubble_border);
         cairo_stroke(cr);
         gdk_cairo_set_source_rgba(cr, &bubble_text);
-        cairo_move_to(cr, left + 14, top + 11);
+        cairo_save(cr);
+        cairo_rectangle(cr, left + 12, top + 8, width - 24, bubble_viewport_height + 6);
+        cairo_clip(cr);
+        cairo_move_to(cr, left + 14, top + 11 - bubble_scroll);
         pango_cairo_show_layout(cr, layout);
+        cairo_restore(cr);
+        if (bubble_content_height > bubble_viewport_height) {
+            double track_x = left + width - 7;
+            double track_y = top + 8;
+            double track_h = bubble_viewport_height + 6;
+            double thumb_h = MAX(16.0, track_h * (double)bubble_viewport_height / bubble_content_height);
+            double thumb_y = track_y + (track_h - thumb_h) * bubble_scroll /
+                MAX(1, bubble_content_height - bubble_viewport_height);
+            gdk_cairo_set_source_rgba(cr, &bubble_border);
+            cairo_set_line_width(cr, 2);
+            cairo_move_to(cr, track_x, track_y);
+            cairo_line_to(cr, track_x, track_y + track_h);
+            cairo_stroke(cr);
+            gdk_cairo_set_source_rgba(cr, &bubble_accent);
+            cairo_set_line_width(cr, 3);
+            cairo_move_to(cr, track_x, thumb_y);
+            cairo_line_to(cr, track_x, thumb_y + thumb_h);
+            cairo_stroke(cr);
+        }
         g_object_unref(layout);
     }
     set_bubble_bounds(bounds);
     return FALSE;
+}
+
+static gboolean scroll_bubble(GtkWidget *widget, GdkEventScroll *event, gpointer data) {
+    if (!contains_point(bubble_bounds, event->x, event->y) ||
+        bubble_content_height <= bubble_viewport_height) return FALSE;
+    int step = event->direction == GDK_SCROLL_UP ? -36 :
+        event->direction == GDK_SCROLL_DOWN ? 36 : 0;
+    if (event->direction == GDK_SCROLL_SMOOTH) step = (int)round(event->delta_y * 36);
+    if (!step) return FALSE;
+    bubble_scroll = CLAMP(bubble_scroll + step, 0,
+        MAX(0, bubble_content_height - bubble_viewport_height));
+    gtk_widget_queue_draw(surface);
+    return TRUE;
 }
 
 static void apply_input(void) {
@@ -858,7 +895,8 @@ int tanuki_overlay_init(Action callback, Submit submit, Complete complete) {
         GTK_STYLE_PROVIDER(theme_style), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     tanuki_overlay_set_theme(0);
     gtk_widget_add_events(surface, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
-        GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK | GDK_FOCUS_CHANGE_MASK);
+        GDK_POINTER_MOTION_MASK | GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK |
+        GDK_FOCUS_CHANGE_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
     gtk_widget_add_events(entry, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
     g_signal_connect(surface, "enter-notify-event", G_CALLBACK(enter_area), NULL);
     g_signal_connect(surface, "leave-notify-event", G_CALLBACK(leave_area), NULL);
@@ -871,6 +909,7 @@ int tanuki_overlay_init(Action callback, Submit submit, Complete complete) {
     g_signal_connect(entry, "changed", G_CALLBACK(entry_changed), NULL);
     entry_changed(GTK_EDITABLE(entry), NULL);
     g_signal_connect(surface, "draw", G_CALLBACK(paint), NULL);
+    g_signal_connect(surface, "scroll-event", G_CALLBACK(scroll_bubble), NULL);
     g_signal_connect(surface, "delete-event", G_CALLBACK(layer_closed), NULL);
 #ifdef TANUKI_LAYER_RESPECT_CLOSE
     gtk_layer_set_respect_close(GTK_WINDOW(surface), TRUE);
@@ -971,6 +1010,7 @@ void tanuki_overlay_update(GdkMonitor *monitor, int left, int top, int extent,
         redraw = TRUE;
     }
     if (g_strcmp0(message, bubble) || message_style != bubble_style) {
+        bubble_scroll = 0;
         message_style = bubble_style;
         g_free(message);
         message = g_strdup(bubble);

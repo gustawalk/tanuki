@@ -751,12 +751,8 @@ fn open(app: &AppHandle, data: &mut AppData, route: &'static str) {
     }
 }
 
-fn quick_confirmation(input: &str, mut result: CommandResult) -> String {
+fn quick_confirmation(input: &str, result: CommandResult) -> String {
     if !result.copied {
-        if let Some((end, _)) = result.text.char_indices().nth(512) {
-            result.text.truncate(end);
-            result.text.push('…');
-        }
         return if result.text.trim().is_empty() {
             "Command finished".into()
         } else {
