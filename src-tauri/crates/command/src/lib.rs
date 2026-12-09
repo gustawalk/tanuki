@@ -279,7 +279,11 @@ pub fn evaluate(
             if entries.is_empty() {
                 return Err(format!("Unknown command /{requested}"));
             }
-            entries.join("\n")
+            if requested.is_empty() {
+                format!("Available commands\n{}", entries.join("\n"))
+            } else {
+                entries.join("\n")
+            }
         }
         "fact" => return Ok(Request::Fact((!tail.is_empty()).then(|| tail.to_owned()))),
         "agents" => {
