@@ -1,5 +1,39 @@
 # Tanuki changelog
 
+## [0.3.0]
+
+### Commands
+
+- Added `/jp` for Japanese word and phrase lookups through Jisho, with offline entries for common words.
+- Added `/jp quiz` and `/jp answer 1|2|3` for a beginner multiple-choice vocabulary quiz.
+- `/help` now labels the full command list.
+
+### Pet packs
+
+- Spritesheets can now use up to 32 frames per animation at every frame size, including 1024 × 1024 frames.
+- Raised pack limits to 64 MiB per archive, 16 MiB per PNG, and 64 MiB total when extracted.
+- Larger sheets decode and validate with lower memory use, and imports show progress while a pack is prepared.
+- The starter prompt now asks style-specific questions and explains how to use more frames for smoother animation.
+
+### Desktop pet
+
+- Large sprites are downscaled once when loaded instead of on every frame, improving animation performance.
+- Smooth filtering is used for detailed art while pixel art keeps crisp nearest-neighbor edges.
+- The right-click menu can increase or decrease the pet size in 0.1× steps.
+- Long speech balloons now scroll instead of being cut off.
+
+### Fixes
+
+- Hovered speech balloons stay readable until the pointer leaves, while queued messages still replace them after their display time.
+- Speech balloons are suppressed while the pet sleeps.
+- Hyprland workspaces without ids no longer prevent fullscreen detection.
+- Disabled the embedded developer tools.
+
+### Performance
+
+- Secondary pages load on demand.
+- PNG decoding is optimized in development builds.
+
 ## [0.2.2]
 
 ### Fixes
