@@ -903,6 +903,11 @@ fn run_overlay(
                     overlay.place_drop(settings, monitor, x, y);
                 }
                 Action::Settings => open(&app, &mut data, "settings"),
+                Action::Resize(direction) => {
+                    let settings = &mut next.get_or_insert_with(|| data.store.saved.clone()).settings;
+                    let tenths = (settings.size * 10 / 128 + direction).clamp(4, 30);
+                    settings.size = ((tenths * 128 + 5) / 10).clamp(48, 384);
+                }
                 Action::FlipSprite => {
                     let settings = &mut next
                         .get_or_insert_with(|| data.store.saved.clone())

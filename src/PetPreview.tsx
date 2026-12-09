@@ -16,6 +16,7 @@ export function Sprite({ sheet, extent }: { sheet: Sheet | null; extent: number 
   const scale = extent / Math.max(sheet.width, sheet.height);
   return (
     <span className="sprite" aria-hidden="true" style={{
+      imageRendering: Math.max(sheet.width, sheet.height) <= 64 ? "pixelated" : "auto",
       width: sheet.width * scale, height: sheet.height * scale,
       backgroundImage: `url(data:image/png;base64,${sheet.png})`,
       backgroundSize: `${sheet.width * sheet.frames * scale}px ${sheet.height * scale}px`,

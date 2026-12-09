@@ -5,7 +5,7 @@
 typedef void (*Action)(int action, int x, int y, GdkMonitor *monitor);
 typedef void (*Submit)(const char *text);
 typedef int (*Complete)(const char *prefix, char *suggestion, size_t capacity);
-enum { MOVE, SETTINGS, FLIP, HIDE, QUIT };
+enum { MOVE, SETTINGS, FLIP, GROW, SHRINK, HIDE, QUIT };
 
 static GtkWidget *surface, *menu, *fixed, *prompt, *entry, *suggestion_row;
 enum { MAX_SUGGESTIONS = 5, SUGGESTION_LENGTH = 336 };
@@ -107,7 +107,7 @@ static void paint_sprite(cairo_t *cr, int left, int top, int extent) {
     if (flip_sprite) cairo_translate(cr, width * scale, 0);
     cairo_scale(cr, flip_sprite ? -scale : scale, scale);
     gdk_cairo_set_source_pixbuf(cr, sheet, -width * frame, 0);
-    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
+    cairo_pattern_set_filter(cairo_get_source(cr), MAX(width, height) <= 64 ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_GOOD);
     cairo_paint(cr);
     cairo_restore(cr);
 }
@@ -885,9 +885,9 @@ int tanuki_overlay_init(Action callback, Submit submit, Complete complete) {
     menu = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
     gtk_style_context_add_class(gtk_widget_get_style_context(menu), "tanuki-menu");
     gtk_fixed_put(GTK_FIXED(fixed), menu, 0, 0);
-    const char *labels[] = {"Settings", "Flip sprite", "Hide pet", "Quit Tanuki"};
+    const char *labels[] = {"Settings", "Flip sprite", "Increase size (+0.1×)", "Decrease size (−0.1×)", "Hide pet", "Quit Tanuki"};
     const char *icons[] = {"emblem-system-symbolic",
-        "object-flip-horizontal-symbolic", "view-conceal-symbolic", "application-exit-symbolic"};
+        "object-flip-horizontal-symbolic", "zoom-in-symbolic", "zoom-out-symbolic", "view-conceal-symbolic", "application-exit-symbolic"};
     for (int i = SETTINGS; i <= QUIT; i++) {
         if (i == QUIT)
             gtk_box_pack_start(GTK_BOX(menu), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 0);
@@ -905,10 +905,14 @@ int tanuki_overlay_init(Action callback, Submit submit, Complete complete) {
     return 1;
 }
 
-void tanuki_overlay_sheet(const unsigned char *bytes, size_t length, int frames) {
+void tanuki_overlay_sheet(const unsigned char *bytes, size_t length, int frames, int width, int height, int extent) {
     if (!surface) return;
     GInputStream *stream = g_memory_input_stream_new_from_data(bytes, length, NULL);
-    GdkPixbuf *next = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
+    int target = MIN(MAX(width, height), MAX(extent * gtk_widget_get_scale_factor(surface), 1));
+    int frame_width = MAX(1, (int)round((double)width * target / MAX(width, height)));
+    int frame_height = MAX(1, (int)round((double)height * target / MAX(width, height)));
+    GdkPixbuf *next = gdk_pixbuf_new_from_stream_at_scale(
+        stream, frame_width * frames, frame_height, FALSE, NULL, NULL);
     g_object_unref(stream);
     if (!next) return;
     g_clear_object(&sheet);

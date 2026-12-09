@@ -382,6 +382,12 @@ function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => 
     return () => { document.documentElement.dataset.theme = view.settings.theme; };
   }, [form.theme, view.settings.theme]);
 
+  useEffect(() => {
+    setForm((current) => current.size === view.settings.size
+      ? current
+      : { ...current, size: view.settings.size });
+  }, [view.settings.size]);
+
   const [commands, setCommands] = useState<CommandForm[]>(() => view.settings.commands.map(({ args, ...command }, key) => ({
     ...command, key, arguments: JSON.stringify(args),
   })));
@@ -493,7 +499,7 @@ function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => 
           onChange={(value) => patch("monitor", value)} />
         <div className="fields">
           <label>Pet size (×)<input type="number" min={48 / defaultPetSize} max={384 / defaultPetSize}
-            step="any" placeholder="1" value={Number.isNaN(form.size) ? "" : form.size / defaultPetSize}
+            step="0.1" placeholder="1" value={Number.isNaN(form.size) ? "" : (form.size / defaultPetSize).toFixed(1)}
             aria-describedby="pet-size-help"
             onBlur={(event) => { if (!event.target.value && !event.target.validity.badInput) patch("size", defaultPetSize); }}
             onChange={(event) => patch("size", event.target.valueAsNumber * defaultPetSize)} />

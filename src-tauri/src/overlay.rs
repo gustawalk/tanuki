@@ -23,7 +23,7 @@ unsafe extern "C" {
     fn tanuki_overlay_command_finished(succeeded: c_int);
     fn tanuki_overlay_holding_balloon() -> c_int;
     fn tanuki_overlay_set_theme(theme: c_int);
-    fn tanuki_overlay_sheet(bytes: *const u8, length: usize, frames: c_int);
+    fn tanuki_overlay_sheet(bytes: *const u8, length: usize, frames: c_int, width: c_int, height: c_int, extent: c_int);
     fn tanuki_overlay_update(
         monitor: *mut gdk::ffi::GdkMonitor,
         left: c_int,
@@ -47,6 +47,7 @@ pub enum Action {
     Settings,
     Hide,
     FlipSprite,
+    Resize(i32),
     TogglePet,
     Command(String),
     TestNotification,
@@ -180,8 +181,10 @@ extern "C" fn action(which: c_int, x: c_int, y: c_int, monitor: *mut gdk::ffi::G
         0 => Action::Move(monitor as usize, x, y),
         1 => Action::Settings,
         2 => Action::FlipSprite,
-        3 => Action::Hide,
-        4 => Action::Quit,
+        3 => Action::Resize(1),
+        4 => Action::Resize(-1),
+        5 => Action::Hide,
+        6 => Action::Quit,
         _ => return,
     };
     queue_action(value);
@@ -326,7 +329,7 @@ pub struct Overlay {
     pub supported: bool,
     layout: Option<Arc<Mutex<Option<Layout>>>>,
     player: Player,
-    sheet: Option<(u64, State)>,
+    sheet: Option<(u64, State, i32)>,
     last: Instant,
     was_visible: bool,
     theme: Theme,
@@ -539,16 +542,19 @@ impl Overlay {
             ticks,
         );
         self.was_visible = visible;
-        if visible && self.sheet != Some((revision, state)) {
+        if visible && self.sheet != Some((revision, state, size)) {
             let (animation, _) = pet.animation(state);
             unsafe {
                 tanuki_overlay_sheet(
                     animation.png.as_ptr(),
                     animation.png.len(),
                     animation.frames as c_int,
+                    animation.width as c_int,
+                    animation.height as c_int,
+                    size,
                 );
             }
-            self.sheet = Some((revision, state));
+            self.sheet = Some((revision, state, size));
         }
         let message = CString::new(bubble).unwrap_or_default();
         unsafe {
