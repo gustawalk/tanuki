@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, KeyboardEvent, Suspense, lazy, useEffect, useRef, useState } from "react";
 import tanukiTray from "../src-tauri/assets/tray/tanuki.png?inline";
 import catTray from "../src-tauri/assets/tray/cat.png?inline";
 import moonTray from "../src-tauri/assets/tray/moon.png?inline";
@@ -20,12 +20,15 @@ import flowerTray from "../src-tauri/assets/tray/flower.png?inline";
 import planetTray from "../src-tauri/assets/tray/planet.png?inline";
 import { Select } from "./Select";
 import { AgentHookSetup } from "./AgentHookSetup";
-import { AppInfo, type AppUpdate } from "./AppInfo";
+import type { AppUpdate } from "./AppInfo";
 import { UiIcon } from "./UiIcon";
-import { PetsPage } from "./Pets";
-import { AdvancedPage, type Chatter, type Fact } from "./Advanced";
+import type { Chatter, Fact } from "./Advanced";
 import { Sprite, type Sheet } from "./PetPreview";
 import "./App.css";
+
+const AppInfo = lazy(() => import("./AppInfo").then((m) => ({ default: m.AppInfo })));
+const PetsPage = lazy(() => import("./Pets").then((m) => ({ default: m.PetsPage })));
+const AdvancedPage = lazy(() => import("./Advanced").then((m) => ({ default: m.AdvancedPage })));
 
 type Page = "commands" | "inbox" | "pets" | "settings" | "advanced" | "app";
 type Entry = { name: string; usage: string; description: string };
@@ -187,10 +190,12 @@ function App() {
         {view ? <>
           <div hidden={page !== "commands"}><Palette view={view} refresh={refresh} /></div>
           {page === "inbox" && <Inbox view={view} refresh={refresh} />}
-          {page === "pets" && <PetsPage installed={view.installed} activeId={view.settings.pet} refresh={refresh} />}
-          {page === "settings" && <SettingsPage view={view} refresh={refresh} openPets={() => setPage("pets")} />}
-          {page === "advanced" && <AdvancedPage saved={view.settings.chatter} lastFact={view.last_fact} refresh={refresh} />}
-          {page === "app" && <AppInfo update={view.update} refresh={refresh} />}
+          <Suspense fallback={page !== "commands" && <p className="page-loading" role="status">Loading…</p>}>
+            {page === "pets" && <PetsPage installed={view.installed} activeId={view.settings.pet} refresh={refresh} />}
+            {page === "settings" && <SettingsPage view={view} refresh={refresh} openPets={() => setPage("pets")} />}
+            {page === "advanced" && <AdvancedPage saved={view.settings.chatter} lastFact={view.last_fact} refresh={refresh} />}
+            {page === "app" && <AppInfo update={view.update} refresh={refresh} />}
+          </Suspense>
         </> : !issue && <p role="status">Opening Tanuki…</p>}
       </main>
     </div>
