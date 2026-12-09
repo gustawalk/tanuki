@@ -42,3 +42,20 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Keep spritesheet validation responsive in desktop development builds.
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
