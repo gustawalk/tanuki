@@ -23,7 +23,8 @@
         "minWidth": 440,
         "minHeight": 360,
         "create": false,
-        "incognito": true
+        "incognito": true,
+        "devtools": false
       }
     ],
     "security": {
