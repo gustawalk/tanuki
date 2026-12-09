@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "tanuki"
-version = "0.3.0"
+version = "0.3.1"
 description = "A desktop familiar for developers"
 edition = "2024"
 

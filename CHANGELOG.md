@@ -1,5 +1,9 @@
 # Tanuki changelog
 
+## [0.3.1]
+
+- Pet size and animation speed now format when you leave the field. Pet size accepts increments of 0.1×.
+
 ## [0.3.0]
 
 ### Commands
