@@ -212,7 +212,12 @@ async fn check(app: &AppHandle) -> Result<(), String> {
                 .body
                 .as_deref()
                 .map(|body| body.chars().take(4000).collect());
-            updates.view.direct_deb = deb_download(&update).is_some();
+            updates.view.direct_deb = matches!(
+                tauri::utils::platform::bundle_type(),
+                Some(tauri::utils::config::BundleType::Deb)
+            ) && deb_download(&update).is_some()
+                && program("pkexec").is_some()
+                && (program("apt-get").is_some() || program("dpkg").is_some());
             if newly_available {
                 queue_action(Action::UpdateAvailable(update.version.clone()));
             }
@@ -240,7 +245,10 @@ async fn check(app: &AppHandle) -> Result<(), String> {
                 updates.view.direct_deb = false;
             }
             updates.view.error =
-                Some("Could not check for updates. Try again or open the releases page.".into());
+                Some(match error {
+                    tauri_plugin_updater::Error::ReleaseNotFound => "The updater could not access the release manifest. Check that the latest release includes a publicly downloadable latest.json. For a private release, open GitHub and sign in to download the package.".into(),
+                    other => format!("Could not check for updates: {other}"),
+                });
             Ok(())
         }
     }
@@ -264,9 +272,7 @@ pub async fn download_app_update(app: AppHandle) -> Result<(), String> {
         }
         let update = updates.available.clone().ok_or("No update is available.")?;
         let appimage = updates.view.appimage;
-        if !appimage && deb_download(&update).is_none() {
-            // Without a .deb asset there is nothing to hand to the system
-            // installer, so fall back to the release page.
+        if !appimage && !updates.view.direct_deb {
             let release = format!("{RELEASES}/tag/v{}", update.version);
             open_download(&release)?;
             updates.view.status = Status::DownloadOpened;
@@ -343,7 +349,9 @@ pub async fn download_app_update(app: AppHandle) -> Result<(), String> {
         let mut updates = state.lock().unwrap();
         updates.view.status = Status::Available;
         updates.view.progress = None;
-        return Err("Could not install the update. Try again or open the releases page.".into());
+        let message = format!("Could not install the update: {error}");
+        updates.view.error = Some(message.clone());
+        return Err(message);
     }
     app.restart();
 }

@@ -13,3 +13,8 @@
 - `src-tauri/src/lib.rs` uses one cadence for idle facts and local phrases. Automatic sleep permits a balloon, explicit sleep pauses it, and a failed lookup can fall back to a local phrase.
 - `src-tauri/crates/animation/src/lib.rs` plays the yawn once per tired period, then uses drowsy idle or holds the last yawn frame for older packs. It picks the next installed sleep animation at the start of each nap.
 - `src-tauri/src/hooks.rs` installs hooks on request from Settings, preserving existing entries and leaving trust review to each agent.
+
+## Releases and completion speech
+
+- `.github/workflows/build-desktop.yml` publishes the updater manifest with a signed AppImage entry and a separate Debian download. `src-tauri/src/updates.rs` reads it anonymously, so a successful authenticated GitHub CLI download alone does not verify desktop access.
+- `src-tauri/src/speech.rs` selects completion wording before appending project and reply context. Chatter settings store custom lines by installed pet ID.

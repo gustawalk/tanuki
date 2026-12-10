@@ -824,7 +824,7 @@ static gboolean layer_closed(GtkWidget *widget, GdkEvent *event, gpointer data) 
     return TRUE;
 }
 
-static void realized(GtkWidget *widget, gpointer data) {
+static void mapped(GtkWidget *widget, gpointer data) {
     apply_input();
 }
 
@@ -914,7 +914,8 @@ int tanuki_overlay_init(Action callback, Submit submit, Complete complete) {
 #ifdef TANUKI_LAYER_RESPECT_CLOSE
     gtk_layer_set_respect_close(GTK_WINDOW(surface), TRUE);
 #endif
-    g_signal_connect(surface, "realize", G_CALLBACK(realized), NULL);
+    // Mapping creates the compositor surface, including after a hide or monitor change.
+    g_signal_connect_after(surface, "map", G_CALLBACK(mapped), NULL);
     g_signal_connect(surface, "size-allocate", G_CALLBACK(size_allocated), NULL);
     g_signal_connect(surface, "button-press-event", G_CALLBACK(press), NULL);
     g_signal_connect(surface, "motion-notify-event", G_CALLBACK(motion), NULL);

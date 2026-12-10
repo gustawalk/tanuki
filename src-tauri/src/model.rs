@@ -167,6 +167,7 @@ pub struct Chatter {
     #[serde(rename = "fact_seconds", skip_serializing)]
     legacy_fact_seconds: Option<u32>,
     pub topics: Vec<String>,
+    pub completion_lines: std::collections::BTreeMap<String, Vec<String>>,
     pub agent_updates: bool,
     pub agent_reply_previews: bool,
     pub agent_project_folder: bool,
@@ -191,6 +192,7 @@ impl Default for Chatter {
                 "Wildlife".into(),
                 "Computing history".into(),
             ],
+            completion_lines: Default::default(),
             agent_updates: true,
             agent_reply_previews: true,
             agent_project_folder: true,
@@ -247,6 +249,15 @@ impl Chatter {
         if !self.fact_interval.valid() || !self.work_interval.valid() {
             return Err("Speech intervals must be at least 5 minutes. The latest time must equal or exceed the earliest.".into());
         }
+        self.completion_lines.retain(|_, lines| {
+            *lines = lines
+                .iter()
+                .map(|line| line.trim())
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect();
+            !lines.is_empty()
+        });
         let mut unique = std::collections::BTreeSet::new();
         self.topics = self
             .topics

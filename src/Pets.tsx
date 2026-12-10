@@ -177,7 +177,7 @@ export function PetsPage({ installed, activeId, refresh }: {
         </div>
       </div>
       <div className="fields">
-        <label>Frames<input type="number" min={1} max={32} required value={Number.isNaN(item.frames) ? "" : item.frames}
+        <label>Frames<input type="number" min={1} max={64} required value={Number.isNaN(item.frames) ? "" : item.frames}
           onChange={(event) => updateDraft(animation, { frames: event.currentTarget.valueAsNumber })} /></label>
         <label>Time per frame (ms)<input type="number" min={16} max={5000} required
           value={Number.isNaN(item.frame_ms) ? "" : item.frame_ms}

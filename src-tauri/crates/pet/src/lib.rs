@@ -70,6 +70,8 @@ struct Manifest {
     id: String,
     name: String,
     animations: BTreeMap<State, Sheet>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    phrases: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -85,6 +87,7 @@ pub struct Animation {
 pub struct Pet {
     pub id: String,
     pub name: String,
+    pub phrases: BTreeMap<String, Vec<String>>,
     animations: BTreeMap<State, Animation>,
 }
 
@@ -198,18 +201,36 @@ impl Pet {
                 "Supply a v1 manifest with a valid ID, display name, and idle animation".into(),
             );
         }
+        let phrases = manifest
+            .phrases
+            .into_iter()
+            .filter_map(|(kind, lines)| {
+                let lines: Vec<_> = lines
+                    .into_iter()
+                    .map(|line| line.trim().to_owned())
+                    .filter(|line| {
+                        !line.is_empty()
+                            && line.chars().count() <= 120
+                            && !line.chars().any(char::is_control)
+                    })
+                    .take(20)
+                    .collect();
+                matches!(kind.as_str(), "idle" | "interaction" | "working").then_some((kind, lines))
+            })
+            .filter(|(_, lines)| !lines.is_empty())
+            .collect();
         let mut animations = BTreeMap::new();
         let mut used = BTreeSet::new();
         for (state, sheet) in manifest.animations {
             if !(1..=1024).contains(&sheet.frame_width)
                 || !(1..=1024).contains(&sheet.frame_height)
-                || !(1..=32).contains(&sheet.frames)
+                || !(1..=64).contains(&sheet.frames)
                 || sheet.frame_width * sheet.frames > 32768
                 || sheet.frame_width * sheet.frames * sheet.frame_height > 33_554_432
                 || !(16..=5000).contains(&sheet.frame_ms)
             {
                 return Err(format!(
-                    "Invalid frame size, count, or timing for {} (max 32 frames, 1024×1024 per frame, 32768 px sheet width, 33554432 px sheet area)",
+                    "Invalid frame size, count, or timing for {} (max 64 frames, 1024×1024 per frame, 32768 px sheet width, 33554432 px sheet area)",
                     sheet.file
                 ));
             }
@@ -238,6 +259,7 @@ impl Pet {
         Ok(Self {
             id: manifest.id,
             name: manifest.name,
+            phrases,
             animations,
         })
     }
@@ -250,7 +272,16 @@ impl Pet {
         if let Some(animation) = self.animations.get(&state) {
             (animation, state)
         } else {
-            (&self.animations[&State::Idle], State::Idle)
+            let base = match state {
+                State::SleepOne => State::Sleep,
+                State::PlayTwo => State::PlayOne,
+                _ => State::Idle,
+            };
+            if let Some(animation) = self.animations.get(&base) {
+                (animation, base)
+            } else {
+                (&self.animations[&State::Idle], State::Idle)
+            }
         }
     }
 
@@ -319,6 +350,7 @@ pub fn build_archive(payload: &[u8]) -> Result<Vec<u8>, String> {
         id: draft.id,
         name: draft.name,
         animations: BTreeMap::new(),
+        phrases: BTreeMap::new(),
     };
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options =
@@ -345,8 +377,8 @@ pub fn build_archive(payload: &[u8]) -> Result<Vec<u8>, String> {
             State::PlayOne => "play-1",
             State::PlayTwo => "play-2",
         };
-        if !(1..=32).contains(&draft.frames) || !(16..=5000).contains(&draft.frame_ms) {
-            return Err(format!("{stem} needs 1–32 frames and 16–5000 ms per frame"));
+        if !(1..=64).contains(&draft.frames) || !(16..=5000).contains(&draft.frame_ms) {
+            return Err(format!("{stem} needs 1–64 frames and 16–5000 ms per frame"));
         }
         let decoder =
             png::Decoder::new_with_limits(Cursor::new(png), png::Limits { bytes: MAX_TOTAL });
@@ -536,18 +568,18 @@ mod tests {
     }
 
     #[test]
-    fn frame_count_is_capped_at_32() {
+    fn frame_count_is_capped_at_64() {
         let manifest = serde_json::json!({
             "version": 1, "id": "frame-cap", "name": "Frame cap",
             "animations": {"idle": {"file": "idle.png", "frame_width": 1,
-                "frame_height": 1, "frames": 32, "frame_ms": 200}}
+                "frame_height": 1, "frames": 64, "frame_ms": 200}}
         });
         assert!(
-            Pet::from_archive(&archive_with_png(manifest.clone(), &one_pixel_frames(32))).is_ok()
+            Pet::from_archive(&archive_with_png(manifest.clone(), &one_pixel_frames(64))).is_ok()
         );
         let mut too_many = manifest;
-        too_many["animations"]["idle"]["frames"] = 33.into();
-        assert!(Pet::from_archive(&archive_with_png(too_many, &one_pixel_frames(33))).is_err());
+        too_many["animations"]["idle"]["frames"] = 65.into();
+        assert!(Pet::from_archive(&archive_with_png(too_many, &one_pixel_frames(65))).is_err());
 
         let draft = |frames: u32, png: &[u8]| {
             let header = serde_json::to_vec(&serde_json::json!({
@@ -561,11 +593,11 @@ mod tests {
             packet.extend_from_slice(png);
             packet
         };
-        let png = one_pixel_frames(32);
-        let built = build_archive(&draft(32, &png)).unwrap();
+        let png = one_pixel_frames(64);
+        let built = build_archive(&draft(64, &png)).unwrap();
         assert!(Pet::from_archive(&built).is_ok());
-        let png = one_pixel_frames(33);
-        assert!(build_archive(&draft(33, &png)).is_err());
+        let png = one_pixel_frames(65);
+        assert!(build_archive(&draft(65, &png)).is_err());
     }
 
     #[test]

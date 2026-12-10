@@ -12,6 +12,7 @@ export type Chatter = {
   idle_lines: boolean;
   fact_interval: SpeechInterval;
   topics: string[];
+  completion_lines: Record<string, string[]>;
   agent_updates: boolean;
   agent_reply_previews: boolean;
   agent_project_folder: boolean;
@@ -44,8 +45,10 @@ function IntervalFields({ label, value, onChange }: {
   </fieldset>;
 }
 
-export function AdvancedPage({ saved, lastFact, refresh }: {
+export function AdvancedPage({ saved, pet, petName, lastFact, refresh }: {
   saved: Chatter;
+  pet: string;
+  petName: string;
   lastFact: Fact | null;
   refresh: () => Promise<void>;
 }) {
@@ -143,6 +146,13 @@ export function AdvancedPage({ saved, lastFact, refresh }: {
         <AgentHookSetup />
         <section className="settings-wide">
           <h2>Activity speech</h2>
+          <label>Completion phrases for {petName}
+            <textarea rows={3} value={(form.completion_lines[pet] ?? []).join("\n")}
+              onChange={(event) => change("completion_lines", {
+                ...form.completion_lines, [pet]: event.target.value.split("\n"),
+              })} />
+          </label>
+          <p className="muted">Enter one phrase per line. Use {"{agent}"} for the agent’s name. Leave blank to use the built-in phrases.</p>
           <label className="check"><input type="checkbox" checked={form.agent_updates}
             onChange={(event) => change("agent_updates", event.target.checked)} /> Announce agent activity in the balloon</label>
           <label className="check"><input type="checkbox" checked={form.agent_project_folder}

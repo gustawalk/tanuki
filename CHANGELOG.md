@@ -1,5 +1,22 @@
 # Tanuki changelog
 
+## [0.3.2]
+
+### Pet packs
+
+- Pet manifests can include character-specific idle, working, and interaction phrases.
+- Increased the animation limit to 64 frames per animation.
+- Expanded the pet starter prompt with movement, anatomy, lighting consistency, and questionnaire guidance.
+
+### Desktop pet
+
+- Pet size can now reach 5×.
+- Corrected size step rounding at right-click menu boundaries.
+- Reapply the overlay input region after mapping to restore pointer interaction reliably.
+- Added more varied completion phrases and removed character-specific tail references from Tanuki’s idle chatter.
+- Improved update failure details and Debian installer detection.
+
+
 ## [0.3.1]
 
 - Pet size and animation speed now format when you leave the field. Pet size accepts increments of 0.1×.

@@ -96,6 +96,8 @@ export function AppInfo({ update, refresh }: { update: AppUpdate; refresh: () =>
             {update.progress !== null && <span>{update.progress}%</span>}
           </div>}
           <div className="app-update-links">
+            {(update.error || error) && <button type="button" className="text-button" disabled={pending}
+              onClick={() => void run("open_app_releases")}>Open GitHub releases</button>}
             {hasPatch && <button type="button" className="text-button"
               aria-expanded={activeNotes === "patch"} aria-controls="app-notes"
               onClick={() => setNotes(activeNotes === "patch" ? null : "patch")}>

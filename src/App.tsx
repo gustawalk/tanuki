@@ -193,7 +193,7 @@ function App() {
           <Suspense fallback={page !== "commands" && <p className="page-loading" role="status">Loading…</p>}>
             {page === "pets" && <PetsPage installed={view.installed} activeId={view.settings.pet} refresh={refresh} />}
             {page === "settings" && <SettingsPage view={view} refresh={refresh} openPets={() => setPage("pets")} />}
-            {page === "advanced" && <AdvancedPage saved={view.settings.chatter} lastFact={view.last_fact} refresh={refresh} />}
+            {page === "advanced" && <AdvancedPage key={view.settings.pet} pet={view.settings.pet} petName={view.pet_name} saved={view.settings.chatter} lastFact={view.last_fact} refresh={refresh} />}
             {page === "app" && <AppInfo update={view.update} refresh={refresh} />}
           </Suspense>
         </> : !issue && <p role="status">Opening Tanuki…</p>}
@@ -436,8 +436,8 @@ function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => 
       const configuredSize = Number.isNaN(form.size) ? defaultPetSize : form.size;
       const size = Math.round(configuredSize);
       const speed = Number.isNaN(form.speed) ? defaultPetSpeed : form.speed;
-      if (!(configuredSize >= 48 && configuredSize <= 384 && speed >= 0.25 && speed <= 3)) {
-        throw new Error("Choose a pet size from 0.375× to 3× and a speed from 0.25× to 3×.");
+      if (!(configuredSize >= 48 && configuredSize <= 640 && speed >= 0.25 && speed <= 3)) {
+        throw new Error("Choose a pet size from 0.375× to 5× and a speed from 0.25× to 3×.");
       }
       const idle = form.idle_behavior;
       if (![idle.tired_min_seconds, idle.tired_max_seconds, idle.sleep_delay_seconds].every(
@@ -505,7 +505,7 @@ function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => 
           options={view.monitors.map(({ id, name }) => ({ value: id, label: name }))}
           onChange={(value) => patch("monitor", value)} />
         <div className="fields">
-          <label>Pet size (×)<input type="number" min={0.4} max={384 / defaultPetSize}
+          <label>Pet size (×)<input type="number" min={0.4} max={640 / defaultPetSize}
             step="0.1" placeholder="1" value={sizeDraft ?? (form.size / defaultPetSize).toFixed(1)}
             aria-describedby="pet-size-help"
             onBlur={(event) => {

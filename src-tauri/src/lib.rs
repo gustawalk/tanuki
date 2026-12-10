@@ -136,11 +136,11 @@ struct SettingsForm {
 
 #[tauri::command]
 fn save_settings(data: State<'_, Managed>, form: SettingsForm) -> Result<(), String> {
-    if !(48..=384).contains(&form.size)
+    if !(48..=640).contains(&form.size)
         || !form.speed.is_finite()
         || !(0.25..=3.0).contains(&form.speed)
     {
-        return Err("Choose a size from 48 to 384 px and a speed from 0.25× to 3×".into());
+        return Err("Choose a size from 48 to 640 px and a speed from 0.25× to 3×".into());
     }
     if !form.idle_behavior.valid() {
         return Err("Enter idle timings from 1 to 86,400 seconds. The maximum must be at least the minimum.".into());
@@ -878,7 +878,12 @@ fn run_overlay(
                     let chatter = &data.store.saved.settings.chatter;
                     let now = Instant::now();
                     if chatter.interaction_lines && now >= quiet_until {
-                        announcement = Some(speech.interaction());
+                        announcement = data
+                            .pet
+                            .phrases
+                            .get("interaction")
+                            .and_then(|lines| speech.pet_line(7, lines))
+                            .or_else(|| Some(speech.interaction()));
                         quiet_until = now + chatter.work_interval.delay();
                     }
                 }
@@ -903,8 +908,8 @@ fn run_overlay(
                     let settings = &mut next
                         .get_or_insert_with(|| data.store.saved.clone())
                         .settings;
-                    let tenths = (settings.size * 10 / 128 + direction).clamp(4, 30);
-                    settings.size = ((tenths * 128 + 5) / 10).clamp(48, 384);
+                    let tenths = ((settings.size * 10 + 64) / 128 + direction).clamp(4, 50);
+                    settings.size = ((tenths * 128 + 5) / 10).clamp(48, 640);
                 }
                 Action::FlipSprite => {
                     let settings = &mut next
@@ -1053,8 +1058,18 @@ fn run_overlay(
                             && event.reply_preview.is_none();
                         if saved.settings.chatter.agent_updates
                             && !missing_codex_preview
-                            && let Some(text) =
-                                speech.agent(event.kind, source_label(&event.source), &detail)
+                            && let Some(text) = speech.agent(
+                                event.kind,
+                                source_label(&event.source),
+                                &detail,
+                                saved
+                                    .settings
+                                    .chatter
+                                    .completion_lines
+                                    .get(&saved.settings.pet)
+                                    .map(Vec::as_slice)
+                                    .unwrap_or_default(),
+                            )
                         {
                             if complete {
                                 speech.enqueue_agent(text, !project.is_empty());
@@ -1136,7 +1151,12 @@ fn run_overlay(
             && !signals.asleep
             && overlay.is_visible()
         {
-            announcement = Some(speech.working());
+            announcement = data
+                .pet
+                .phrases
+                .get("working")
+                .and_then(|lines| speech.pet_line(6, lines))
+                .or_else(|| Some(speech.working()));
             quiet_until = now + chatter.work_interval.delay();
             work_cadence.postpone(chatter.work_interval, now);
         }
@@ -1215,7 +1235,12 @@ fn run_overlay(
                     data.fact_history.record(&fact);
                     data.last_fact = Some(fact);
                 } else if chatter.idle_lines {
-                    announcement = Some(speech.idle());
+                    announcement = data
+                        .pet
+                        .phrases
+                        .get("idle")
+                        .and_then(|lines| speech.pet_line(8, lines))
+                        .or_else(|| Some(speech.idle()));
                 }
                 if announcement.is_some() {
                     quiet_until = now + chatter.fact_interval.delay();
@@ -1236,7 +1261,12 @@ fn run_overlay(
                     let _ = sender.send((idle_since, result));
                 });
             } else if chatter.idle_lines {
-                announcement = Some(speech.idle());
+                announcement = data
+                    .pet
+                    .phrases
+                    .get("idle")
+                    .and_then(|lines| speech.pet_line(8, lines))
+                    .or_else(|| Some(speech.idle()));
             }
         }
         if should_yawn && overlay.is_visible() {

@@ -95,6 +95,9 @@ const LINES: [&[&str]; 9] = [
         "{agent} wrapped up its turn.",
         "{agent} has finished this round.",
         "{agent} is done for now.",
+        "{agent} left a reply for you.",
+        "{agent} is ready for your next message.",
+        "{agent} just handed the turn back to you.",
     ],
     &[
         "{agent} finished the task.",
@@ -122,10 +125,9 @@ const LINES: [&[&str]; 9] = [
         "Hey! What are we working on?",
     ],
     &[
-        "I wonder where all the good leaves went.",
-        "Quiet day. Good for a little stretch.",
-        "If you hear a rustle, it’s probably my tail.",
-        "I’m making the most of this patch of desktop.",
+        "A quiet moment suits me.",
+        "Taking a little pause.",
+        "I like it here beside you.",
     ],
 ];
 
@@ -137,13 +139,22 @@ pub struct Speech {
 
 impl Speech {
     fn line(&mut self, kind: usize, agent: &str, detail: &str) -> String {
-        let lines = LINES[kind];
+        self.choose_line(kind, agent, detail, LINES[kind])
+    }
+
+    fn choose_line(
+        &mut self,
+        kind: usize,
+        agent: &str,
+        detail: &str,
+        lines: &[impl AsRef<str>],
+    ) -> String {
         let mut index = rand::random::<u32>() as usize % lines.len();
         if self.last[kind] == Some(index) {
             index = (index + 1) % lines.len();
         }
         self.last[kind] = Some(index);
-        let mut text = lines[index].replace("{agent}", agent);
+        let mut text = lines[index].as_ref().replace("{agent}", agent);
         if !detail.is_empty() {
             text.push_str("\n");
             text.push_str(detail);
@@ -151,7 +162,13 @@ impl Speech {
         text
     }
 
-    pub fn agent(&mut self, kind: Kind, source: &str, project: &str) -> Option<String> {
+    pub fn agent(
+        &mut self,
+        kind: Kind,
+        source: &str,
+        project: &str,
+        completion: &[String],
+    ) -> Option<String> {
         let index = match kind {
             Kind::SessionStart => 0,
             Kind::PromptSubmitted => 1,
@@ -159,6 +176,9 @@ impl Speech {
             Kind::TaskSucceeded => 3,
             _ => return None,
         };
+        if matches!(kind, Kind::TurnCompleted | Kind::TaskSucceeded) && !completion.is_empty() {
+            return Some(self.choose_line(index, source, project, completion));
+        }
         Some(self.line(index, source, project))
     }
 
@@ -173,6 +193,10 @@ impl Speech {
 
     pub fn working(&mut self) -> String {
         self.line(6, "", "")
+    }
+
+    pub fn pet_line(&mut self, kind: usize, phrases: &[String]) -> Option<String> {
+        (!phrases.is_empty()).then(|| self.choose_line(kind, "", "", phrases))
     }
 
     pub fn idle(&mut self) -> String {
@@ -273,13 +297,25 @@ mod tests {
     }
 
     #[test]
+    fn custom_completion_keeps_the_agent_and_context() {
+        let mut speech = Speech::default();
+        let lines = vec!["A delivery from {agent}!".to_owned()];
+        for kind in [Kind::TurnCompleted, Kind::TaskSucceeded] {
+            assert_eq!(
+                speech.agent(kind, "Codex", "project", &lines).as_deref(),
+                Some("A delivery from Codex!\nproject")
+            );
+        }
+    }
+
+    #[test]
     fn wording_varies_without_losing_the_agent_or_reminder() {
         let mut speech = Speech::default();
         let first = speech
-            .agent(Kind::TurnCompleted, "Codex", "Tanuki")
+            .agent(Kind::TurnCompleted, "Codex", "Tanuki", &[])
             .unwrap();
         let second = speech
-            .agent(Kind::TurnCompleted, "Codex", "Tanuki")
+            .agent(Kind::TurnCompleted, "Codex", "Tanuki", &[])
             .unwrap();
         assert_ne!(first, second);
         assert!(
