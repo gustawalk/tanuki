@@ -282,7 +282,7 @@ struct WorkspaceId {
 
 #[derive(Clone, Deserialize)]
 struct Workspace {
-    id: i32,
+    id: Option<i32>,
     #[serde(rename = "hasfullscreen")]
     fullscreen: bool,
 }
@@ -427,8 +427,9 @@ impl Overlay {
                     })?;
                 let fullscreen = layout.workspaces.iter().any(|workspace| {
                     workspace.fullscreen
-                        && (Some(workspace.id) == output.active_workspace.id
-                            || Some(workspace.id) == output.special_workspace.id)
+                        && workspace.id.is_some()
+                        && (workspace.id == output.active_workspace.id
+                            || workspace.id == output.special_workspace.id)
                 });
                 Some(Target {
                     info: MonitorInfo {
