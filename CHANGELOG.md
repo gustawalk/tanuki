@@ -1,5 +1,9 @@
 # Tanuki changelog
 
+## [0.4.0]
+
+- Interrupting a Codex turn clears the pet’s working state. Run Agent hook setup again to add the Interrupt hook to an existing installation.
+
 ## [0.3.3]
 
 - Delete custom pets from My pets. Deleting the active pet switches the desktop back to built-in Tanuki.
