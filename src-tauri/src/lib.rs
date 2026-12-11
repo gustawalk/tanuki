@@ -601,6 +601,10 @@ fn pet_preview(
 #[tauri::command]
 fn activate_pet(data: State<'_, Managed>, id: String) -> Result<(), String> {
     let mut data = data.lock().unwrap();
+    switch_pet(&mut data, id)
+}
+
+fn switch_pet(data: &mut AppData, id: String) -> Result<(), String> {
     if data.store.saved.settings.pet == id {
         return Ok(());
     }
@@ -617,7 +621,11 @@ fn activate_pet(data: State<'_, Managed>, id: String) -> Result<(), String> {
 
 #[tauri::command]
 fn remove_pet(data: State<'_, Managed>, id: String) -> Result<(), String> {
-    data.lock().unwrap().store.remove_pet(&id)
+    let mut data = data.lock().unwrap();
+    if id != tanuki_pet::DEFAULT_ID && data.store.saved.settings.pet == id {
+        switch_pet(&mut data, tanuki_pet::DEFAULT_ID.into())?;
+    }
+    data.store.remove_pet(&id)
 }
 
 #[tauri::command]
@@ -641,6 +649,9 @@ fn replace_pet(data: State<'_, Managed>, id: String, target: String) -> Result<(
         .as_ref()
         .filter(|candidate| candidate.pet.id == id)
         .ok_or("Preview the replacement pack first")?;
+    if id != target && data.store.installed().contains(&id) {
+        return Err("An installed pet ID can only replace its own pack".into());
+    }
     let pet = data.store.replace_pet(&target, &candidate.bytes)?;
     if data.store.saved.settings.pet == target {
         data.pet = pet;

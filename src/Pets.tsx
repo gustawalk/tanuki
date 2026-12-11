@@ -38,7 +38,7 @@ export function PetsPage({ installed, activeId, refresh }: {
   const [draft, setDraft] = useState<Partial<Record<Animation, DraftSheet>>>({});
   const [busy, setBusy] = useState(false);
   const [replaceTarget, setReplaceTarget] = useState("");
-  const [remove, setRemove] = useState(false);
+  const [removeId, setRemoveId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const importedPreview = useRef<Sheet | null>(null);
@@ -47,6 +47,9 @@ export function PetsPage({ installed, activeId, refresh }: {
   const alive = useRef(true);
   const id = installed.includes(selected) ? selected : activeId;
   const packId = customId ?? slug(name);
+  const duplicate = candidate !== null && installed.includes(candidate.id);
+  const customPets = installed.filter((id) => id !== "tanuki");
+  const target = duplicate ? candidate.id : replaceTarget;
 
   useEffect(() => {
     alive.current = true;
@@ -73,7 +76,7 @@ export function PetsPage({ installed, activeId, refresh }: {
     setSelected(next);
     setState("idle");
     setError("");
-    setRemove(false);
+    setRemoveId(null);
     setFeedback("");
   }
 
@@ -92,7 +95,7 @@ export function PetsPage({ installed, activeId, refresh }: {
     setCandidate(value);
     setSheet(null);
     setState("idle");
-    setRemove(false);
+    setRemoveId(null);
     setSection("library");
   }
 
@@ -219,14 +222,15 @@ export function PetsPage({ installed, activeId, refresh }: {
           {sheet?.fallback && <p className="muted">{state === "idle_tired" ? "During drowsy idle, Tanuki holds the end of the yawn if this pack has one." : "This pack does not provide this animation."}</p>}
         </div>
       </div>
-      {candidate && installed.some((id) => id !== "tanuki") && <div className="pet-remove">
-        <Select label="Replace an installed pet" value={replaceTarget} placeholder="Choose a custom pet"
-          options={installed.filter((id) => id !== "tanuki").map((value) => ({ value, label: value }))}
-          onChange={setReplaceTarget} />
-        {replaceTarget && <p className="muted">This overwrites {replaceTarget} with the previewed pack.</p>}
-        <button type="button" disabled={busy || !sheet || !replaceTarget} onClick={() => void operation(async () => {
-          await invoke("replace_pet", { id: candidate.id, target: replaceTarget });
-          setSelected(replaceTarget);
+      {candidate?.id === "tanuki" && <p className="muted">The built-in Tanuki pack is protected.</p>}
+      {candidate && candidate.id !== "tanuki" && (duplicate || customPets.length > 0) && <div className="pet-remove">
+        {!duplicate && <Select label="Replace an installed pet" value={replaceTarget} placeholder="Choose a custom pet"
+          options={customPets.map((value) => ({ value, label: value }))}
+          onChange={setReplaceTarget} />}
+        {target && <p className="muted">This overwrites {target} with the previewed pack.</p>}
+        <button type="button" disabled={busy || !sheet || !target} onClick={() => void operation(async () => {
+          await invoke("replace_pet", { id: candidate.id, target });
+          setSelected(target);
           setState("idle");
           setCandidate(null);
           await refresh();
@@ -235,14 +239,14 @@ export function PetsPage({ installed, activeId, refresh }: {
       </div>}
       <div className="actions">
         {candidate ? <>
-          <button type="button" className="primary" disabled={busy || !sheet} onClick={() => void operation(async () => {
+          {!duplicate && <button type="button" className="primary" disabled={busy || !sheet} onClick={() => void operation(async () => {
             await invoke("install_pet", { id: candidate.id });
             setSelected(candidate.id);
             setState("idle");
             setCandidate(null);
             await refresh();
             setFeedback(candidate.name + " installed.");
-          })}>Install pack</button>
+          })}>Install pack</button>}
           <button type="button" disabled={busy} onClick={() => void operation(async () => {
             await invoke("discard_pet_preview");
             setCandidate(null);
@@ -254,20 +258,23 @@ export function PetsPage({ installed, activeId, refresh }: {
             await refresh();
             setFeedback((sheet?.name ?? id) + " is now on your desktop.");
           })}>{id === activeId ? "Active pet" : "Use this pet"}</button>
-          {id !== "tanuki" && id !== activeId && <button type="button" disabled={busy}
-            onClick={() => setRemove(true)}>Remove pack…</button>}
+          {id !== "tanuki" && removeId !== id && <button type="button" disabled={busy}
+            onClick={() => setRemoveId(id)}>Delete pet…</button>}
         </>}
       </div>
-      {remove && !candidate && id !== activeId && <div className="pet-remove">
-        <p>Remove {sheet?.name ?? id} from Tanuki?</p>
+      {removeId === id && !candidate && id !== "tanuki" && <div className="pet-remove">
+        <p>Delete {id} from your installed pets?{id === activeId && " Built-in Tanuki will take its place on your desktop."}</p>
         <div className="actions">
           <button type="button" disabled={busy} onClick={() => void operation(async () => {
-            await invoke("remove_pet", { id });
-            selectPet(activeId);
-            await refresh();
-            setFeedback("Pet pack removed.");
-          })}>Confirm removal</button>
-          <button type="button" onClick={() => setRemove(false)}>Keep pack</button>
+            try {
+              await invoke("remove_pet", { id });
+            } finally {
+              await refresh();
+            }
+            selectPet(id === activeId ? "tanuki" : activeId);
+            setFeedback("Pet deleted.");
+          })}>Delete pet</button>
+          <button type="button" disabled={busy} onClick={() => setRemoveId(null)}>Keep pet</button>
         </div>
       </div>}
     </section> : <>
