@@ -21,6 +21,7 @@ pub enum Kind {
     PermissionRequested,
     ToolCompleted,
     TurnCompleted,
+    TurnInterrupted,
     TaskSucceeded,
 }
 
@@ -33,6 +34,7 @@ impl Kind {
             Self::PermissionRequested => "Permission requested",
             Self::ToolCompleted => "Tool completed",
             Self::TurnCompleted => "Turn completed",
+            Self::TurnInterrupted => "Turn interrupted",
             Self::TaskSucceeded => "Task succeeded",
         }
     }
@@ -49,6 +51,7 @@ impl FromStr for Kind {
             "permission-requested" => Ok(Self::PermissionRequested),
             "tool-completed" => Ok(Self::ToolCompleted),
             "turn-completed" => Ok(Self::TurnCompleted),
+            "turn-interrupted" => Ok(Self::TurnInterrupted),
             "task-succeeded" => Ok(Self::TaskSucceeded),
             _ => Err(format!("Unknown event: {input}")),
         }
@@ -216,6 +219,7 @@ pub fn normalize_hook(source: &str, bytes: &[u8]) -> Option<Event> {
         "UserPromptSubmit" => Kind::PromptSubmitted,
         "PostToolUse" | "PostToolUseFailure" => Kind::ToolCompleted,
         "Stop" => Kind::TurnCompleted,
+        "Interrupt" if source == "codex" => Kind::TurnInterrupted,
         _ => return None,
     };
     let tool_event = kind == Kind::ToolCompleted;
@@ -323,6 +327,8 @@ pub struct Session {
     pub title: Option<String>,
     #[serde(default)]
     pub completed_turn: Option<String>,
+    #[serde(default)]
+    active_turn: Option<String>,
     process: Option<Process>,
     pending: BTreeSet<String>,
     working: bool,
@@ -339,6 +345,7 @@ impl Session {
             expired: false,
             title: None,
             completed_turn: None,
+            active_turn: None,
             process: None,
             pending: BTreeSet::new(),
             working: false,
@@ -348,6 +355,12 @@ impl Session {
     }
 
     pub fn apply(&mut self, event: &Event, now: i64) {
+        if event.kind == Kind::TurnInterrupted
+            && (!self.working
+                || matches!((&self.active_turn, &event.turn_id), (Some(active), Some(interrupted)) if active != interrupted))
+        {
+            return;
+        }
         // Tool hooks can arrive after Stop. Only a new prompt starts the next turn.
         if event.kind == Kind::ToolCompleted && (!self.working || self.expired) {
             return;
@@ -374,9 +387,14 @@ impl Session {
             self.process.clone_from(&event.process);
         }
         match event.kind {
-            Kind::SessionStart | Kind::SessionEnd | Kind::TurnCompleted | Kind::TaskSucceeded => {
+            Kind::SessionStart
+            | Kind::SessionEnd
+            | Kind::TurnCompleted
+            | Kind::TurnInterrupted
+            | Kind::TaskSucceeded => {
                 self.pending.clear();
                 self.working = false;
+                self.active_turn = None;
                 if event.kind == Kind::SessionStart {
                     self.process.clone_from(&event.process);
                 }
@@ -384,6 +402,7 @@ impl Session {
             Kind::PromptSubmitted => {
                 self.pending.clear();
                 self.working = true;
+                self.active_turn.clone_from(&event.turn_id);
             }
             Kind::PermissionRequested => {
                 self.pending
@@ -413,6 +432,7 @@ impl Session {
         if dead || (stale && (self.process.is_none() || self.working)) {
             self.expired = true;
             self.working = false;
+            self.active_turn = None;
             self.pending.clear();
         }
     }
@@ -459,6 +479,32 @@ mod tests {
         let payload = br#"{"hook_event_name":"PermissionRequest","session_id":"check"}"#;
         assert!(normalize_hook("codex", payload).is_none());
         assert!(normalize_hook("claude", payload).is_none());
+    }
+
+    #[test]
+    fn codex_interrupt_only_clears_the_matching_active_turn() {
+        let prompt = normalize_hook(
+            "codex",
+            br#"{"hook_event_name":"UserPromptSubmit","session_id":"test","turn_id":"new"}"#,
+        )
+        .unwrap();
+        let mut interrupt = normalize_hook(
+            "codex",
+            br#"{"hook_event_name":"Interrupt","session_id":"test","turn_id":"old"}"#,
+        )
+        .unwrap();
+        let mut session = Session::new(&prompt, 100);
+        session.apply(&interrupt, 101);
+        assert!(session.working());
+
+        interrupt.turn_id.clone_from(&prompt.turn_id);
+        session.apply(&interrupt, 102);
+        assert!(!session.working());
+        assert_eq!(session.label(), "Turn interrupted");
+        assert!(session.completed_turn.is_none());
+
+        session.apply(&prompt, 103);
+        assert!(session.working());
     }
 
     #[test]

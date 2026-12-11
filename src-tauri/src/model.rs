@@ -449,7 +449,7 @@ impl Saved {
             }
             session.apply(event, now);
             session
-        } else if event.kind == Kind::ToolCompleted {
+        } else if matches!(event.kind, Kind::ToolCompleted | Kind::TurnInterrupted) {
             return false;
         } else {
             self.sessions.push(Session::new(event, now));
