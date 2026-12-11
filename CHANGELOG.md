@@ -1,5 +1,12 @@
 # Tanuki changelog
 
+## [0.3.3]
+
+- Delete custom pets from My pets. Deleting the active pet switches the desktop back to built-in Tanuki.
+- Imports with an existing custom pet ID offer to replace the matching pack.
+- Refined the starter prompt’s questionnaire, reference handling, and idle animation guidance.
+- Fixed Hyprland fullscreen detection when workspace entries have missing IDs.
+
 ## [0.3.2]
 
 ### Pet packs
