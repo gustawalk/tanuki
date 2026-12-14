@@ -23,6 +23,8 @@ unsafe extern "C" {
     fn tanuki_overlay_command_finished(succeeded: c_int);
     fn tanuki_overlay_holding_balloon() -> c_int;
     fn tanuki_overlay_set_theme(theme: c_int);
+    fn tanuki_overlay_reset_bounds();
+    fn tanuki_overlay_include_bounds(bytes: *const u8, length: usize, frames: c_int);
     fn tanuki_overlay_sheet(
         bytes: *const u8,
         length: usize,
@@ -222,23 +224,24 @@ struct Target {
     fullscreen: bool,
 }
 
-impl Target {
-    fn place(&self, settings: &Settings) -> (i32, i32, i32) {
-        let size = settings.size.min(self.width).min(self.height).max(1);
-        let max_x = (self.width - size).max(0);
-        let max_y = (self.height - size).max(0);
-        let x = if settings.x < 0 {
-            max_x - 30
+// The preferred canvas origin can be negative when its transparent margin
+// extends off-screen. Only an unplaced pet uses the initial -1 coordinates.
+// GTK constrains the visible artwork without overwriting this preference
+// when a wider animation temporarily needs more room.
+fn preferred_position(settings: &Settings, width: i32, height: i32) -> (i32, i32, i32) {
+    let size = settings.size.min(width).min(height).max(1);
+    let axis = |value: i32, span: i32, inset: i32| {
+        if settings.monitor.is_empty() && value == -1 {
+            (span - size - inset).max(0)
         } else {
-            settings.x
-        };
-        let y = if settings.y < 0 {
-            max_y - 68
-        } else {
-            settings.y
-        };
-        (x.clamp(0, max_x), y.clamp(0, max_y), size)
-    }
+            value.clamp(1 - size, span.max(1) - 1)
+        }
+    };
+    (
+        axis(settings.x, width, 30),
+        axis(settings.y, height, 68),
+        size,
+    )
 }
 
 #[derive(Clone, Deserialize)]
@@ -537,7 +540,7 @@ impl Overlay {
             return choices;
         }
         let target = target.unwrap();
-        let (x, y, size) = target.place(settings);
+        let (x, y, size) = preferred_position(settings, target.width, target.height);
         settings.monitor.clone_from(&target.info.id);
         settings.x = x;
         settings.y = y;
@@ -550,6 +553,21 @@ impl Overlay {
             ticks,
         );
         self.was_visible = visible;
+        if visible && self.sheet.is_none_or(|(loaded, _, _)| loaded != revision) {
+            unsafe {
+                tanuki_overlay_reset_bounds();
+                for state in State::ALL {
+                    if pet.has_animation(state) {
+                        let (animation, _) = pet.animation(state);
+                        tanuki_overlay_include_bounds(
+                            animation.png.as_ptr(),
+                            animation.png.len(),
+                            animation.frames as c_int,
+                        );
+                    }
+                }
+            }
+        }
         if visible && self.sheet != Some((revision, state, size)) {
             let (animation, _) = pet.animation(state);
             unsafe {
@@ -580,5 +598,24 @@ impl Overlay {
             );
         }
         choices
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_unplaced_pets_use_the_default_corner() {
+        let mut settings = Settings::default();
+        assert_eq!(preferred_position(&settings, 1920, 1080), (1762, 884, 128));
+        settings.monitor = "DP-1".into();
+        settings.size = 640;
+        settings.x = -225;
+        settings.y = -1;
+        assert_eq!(preferred_position(&settings, 1920, 1080), (-225, -1, 640));
+        settings.x = 1500;
+        settings.y = 466;
+        assert_eq!(preferred_position(&settings, 1920, 1080), (1500, 466, 640));
     }
 }

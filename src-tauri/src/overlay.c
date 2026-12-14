@@ -1,6 +1,7 @@
 #include <gtk/gtk.h>
 #include <gtk-layer-shell.h>
 #include <math.h>
+#include "sprite_bounds.h"
 
 typedef void (*Action)(int action, int x, int y, GdkMonitor *monitor);
 typedef void (*Submit)(const char *text);
@@ -88,11 +89,16 @@ void tanuki_overlay_set_theme(int theme) {
     gtk_widget_queue_draw(surface);
 }
 
-static gboolean over_pet(double pointer_x, double pointer_y) {
-    return pointer_x >= x && pointer_x < x + size && pointer_y >= y && pointer_y < y + size;
-}
-
 static gboolean flip_sprite;
+static SpriteInsets insets = {.units = 1};
+static gboolean bounds_changed;
+
+static GdkRectangle pet_bounds(void) {
+    GdkRectangle rect = sprite_bounds(insets, size, flip_sprite);
+    rect.x += x;
+    rect.y += y;
+    return rect;
+}
 
 static void paint_sprite(cairo_t *cr, int left, int top, int extent) {
     if (!sheet) return;
@@ -128,6 +134,10 @@ static gboolean contains_point(GdkRectangle bounds, double px, double py) {
         py >= bounds.y && py < bounds.y + bounds.height;
 }
 
+static gboolean over_pet(double px, double py) {
+    return contains_point(pet_bounds(), px, py);
+}
+
 static void set_bubble_bounds(GdkRectangle bounds) {
     if (gdk_rectangle_equal(&bubble_bounds, &bounds)) return;
     bubble_bounds = bounds;
@@ -151,6 +161,7 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
     paint_sprite(cr, x, y, size);
     const char *text = submitting ? "Thinking…" : message;
     if (text && *text) {
+        GdkRectangle pet = pet_bounds();
         GtkAllocation rect;
         gtk_widget_get_allocation(widget, &rect);
         gboolean address = g_str_has_prefix(text, "CEP ");
@@ -160,7 +171,7 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
             set_bubble_bounds(bounds);
             return FALSE;
         }
-        int left = CLAMP(x + (size - width) / 2, 6, rect.width - width - 6);
+        int left = CLAMP(pet.x + (pet.width - width) / 2, 6, rect.width - width - 6);
         PangoLayout *layout = gtk_widget_create_pango_layout(widget, text);
         PangoFontDescription *font = pango_font_description_from_string("Sans Medium 10");
         pango_layout_set_font_description(layout, font);
@@ -205,36 +216,36 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
         int body = MIN(height + 22, 190);
         bubble_viewport_height = body - 22;
         bubble_scroll = CLAMP(bubble_scroll, 0, MAX(0, bubble_content_height - bubble_viewport_height));
-        int above = y - body - 12;
-        int below = y + size + 12;
+        int above = pet.y - body - 12;
+        int below = pet.y + pet.height + 12;
         gboolean on_top = above >= 4;
-        if (gtk_widget_get_visible(prompt) && entry_bounds.y < y &&
+        if (gtk_widget_get_visible(prompt) && entry_bounds.y < pet.y &&
             below + body <= rect.height - 4)
             on_top = FALSE;
         int top = on_top ? above : below;
         if (gtk_widget_get_visible(prompt)) {
-            if (on_top && entry_bounds.y < y) top = entry_bounds.y - body - 8;
-            else if (!on_top && entry_bounds.y >= y) top = entry_bounds.y + entry_bounds.height + 8;
+            if (on_top && entry_bounds.y < pet.y) top = entry_bounds.y - body - 8;
+            else if (!on_top && entry_bounds.y >= pet.y) top = entry_bounds.y + entry_bounds.height + 8;
         }
         top = CLAMP(top, 4, MAX(4, rect.height - body - 4));
         bounds = (GdkRectangle){left, top, width, body};
         double radius = 10;
         double right = left + width - 0.5;
         double bottom = top + body - 0.5;
-        double tail = CLAMP(x + size / 2, left + 19, left + width - 19);
+        double tail = CLAMP(pet.x + pet.width / 2, left + 19, left + width - 19);
         double left_edge = left + 0.5;
         double top_edge = top + 0.5;
         cairo_new_sub_path(cr);
         cairo_arc(cr, right - radius, top_edge + radius, radius, -G_PI_2, 0);
         cairo_arc(cr, right - radius, bottom - radius, radius, 0, G_PI_2);
-        if (on_top && bottom + 7 < y) {
+        if (on_top && bottom + 7 < pet.y) {
             cairo_line_to(cr, tail + 6, bottom);
             cairo_line_to(cr, tail, bottom + 7);
             cairo_line_to(cr, tail - 6, bottom);
         }
         cairo_arc(cr, left_edge + radius, bottom - radius, radius, G_PI_2, G_PI);
         cairo_arc(cr, left_edge + radius, top_edge + radius, radius, G_PI, 3 * G_PI_2);
-        if (!on_top && top_edge - 7 > y + size) {
+        if (!on_top && top_edge - 7 > pet.y + pet.height) {
             cairo_line_to(cr, tail - 6, top_edge);
             cairo_line_to(cr, tail, top_edge - 7);
             cairo_line_to(cr, tail + 6, top_edge);
@@ -297,15 +308,15 @@ static void apply_input(void) {
     }
     cairo_region_t *input = cairo_region_create();
     if (!click_through && !pending_drop) {
-        cairo_rectangle_int_t bounds = {x, y, size, size};
+        GdkRectangle bounds = pet_bounds();
         cairo_region_union_rectangle(input, &bounds);
         if (bubble_bounds.width > 0) cairo_region_union_rectangle(input, &bubble_bounds);
         if (gtk_widget_get_visible(prompt) || gtk_widget_get_visible(menu)) {
             GdkRectangle panel = gtk_widget_get_visible(menu) ? menu_bounds : entry_bounds;
             cairo_region_union_rectangle(input, &panel);
-            int edge = panel.y < y ? y : y + size;
-            int panel_edge = panel.y < y ? panel.y + panel.height : panel.y;
-            cairo_rectangle_int_t bridge = {x, MIN(edge, panel_edge), size, abs(edge - panel_edge)};
+            int edge = panel.y < bounds.y ? bounds.y : bounds.y + bounds.height;
+            int panel_edge = panel.y < bounds.y ? panel.y + panel.height : panel.y;
+            cairo_rectangle_int_t bridge = {bounds.x, MIN(edge, panel_edge), bounds.width, abs(edge - panel_edge)};
             cairo_region_union_rectangle(input, &bridge);
         }
     }
@@ -403,7 +414,9 @@ static void open_menu(double pointer_x) {
     int width = MAX(176, preferred.width);
     int height = preferred.height;
     int left = CLAMP((int)pointer_x - width / 2, 0, MAX(0, allocation.width - width));
-    int top = y + size + 4 + height <= allocation.height ? y + size + 4 : MAX(0, y - height - 4);
+    GdkRectangle pet = pet_bounds();
+    int below = pet.y + pet.height + 4;
+    int top = below + height <= allocation.height ? below : MAX(0, pet.y - height - 4);
     menu_bounds = (GdkRectangle){left, top, width, height};
     gtk_widget_set_size_request(menu, width, height);
     gtk_fixed_move(GTK_FIXED(fixed), menu, left, top);
@@ -417,9 +430,10 @@ static gboolean position_entry(void) {
     int height = 42 + suggestion_count * 24;
     int width = MIN(280, allocation.width - 12);
     if (width < 100 || allocation.height < height) return FALSE;
-    int left = CLAMP(x + (size - width) / 2, 6, allocation.width - width - 6);
-    int bottom = y + size;
-    int top = bottom + 42 + MAX_SUGGESTIONS * 24 + 4 <= allocation.height ? bottom + 4 : y - height - 4;
+    GdkRectangle pet = pet_bounds();
+    int left = CLAMP(pet.x + (pet.width - width) / 2, 6, allocation.width - width - 6);
+    int bottom = pet.y + pet.height;
+    int top = bottom + 42 + MAX_SUGGESTIONS * 24 + 4 <= allocation.height ? bottom + 4 : pet.y - height - 4;
     top = CLAMP(top, 0, allocation.height - height);
     GdkRectangle next = {left, top, width, height};
     if (!gdk_rectangle_equal(&next, &entry_bounds)) {
@@ -708,8 +722,9 @@ static void move_pet(GdkMonitor *event_output, double pointer_x, double pointer_
         bounds = origin;
     }
     int extent = MIN(size, MIN(bounds.width, bounds.height));
-    int next_x = CLAMP((int)round(global_x - bounds.x - grab_x), 0, MAX(0, bounds.width - extent));
-    int next_y = CLAMP((int)round(global_y - bounds.y - grab_y), 0, MAX(0, bounds.height - extent));
+    int next_x = (int)round(global_x - bounds.x - grab_x);
+    int next_y = (int)round(global_y - bounds.y - grab_y);
+    constrain_sprite(sprite_bounds(insets, extent, flip_sprite), bounds.width, bounds.height, &next_x, &next_y);
     if (!moved && monitor == output && abs(next_x - x) + abs(next_y - y) < 4) return;
     if (!moved) {
         moved = TRUE;
@@ -945,6 +960,28 @@ int tanuki_overlay_init(Action callback, Submit submit, Complete complete) {
     return 1;
 }
 
+// Normalize all sheets to a shared coordinate system before taking their union.
+void tanuki_overlay_reset_bounds(void) {
+    insets = (SpriteInsets){2048, 2048, 2048, 2048, 2048};
+    bounds_changed = TRUE;
+}
+
+void tanuki_overlay_include_bounds(const unsigned char *bytes, size_t length, int frames) {
+    GInputStream *stream = g_memory_input_stream_new_from_data(bytes, length, NULL);
+    GdkPixbuf *pixbuf = gdk_pixbuf_new_from_stream(stream, NULL, NULL);
+    g_object_unref(stream);
+    if (!pixbuf) {
+        insets = (SpriteInsets){.units = 2048};
+        return;
+    }
+    SpriteInsets next = measure_sprite(pixbuf, frames);
+    g_object_unref(pixbuf);
+    insets.left = MIN(insets.left, next.left * 2048 / next.units);
+    insets.right = MIN(insets.right, next.right * 2048 / next.units);
+    insets.top = MIN(insets.top, next.top * 2048 / next.units);
+    insets.bottom = MIN(insets.bottom, next.bottom * 2048 / next.units);
+}
+
 void tanuki_overlay_sheet(const unsigned char *bytes, size_t length, int frames, int width, int height, int extent) {
     if (!surface) return;
     GInputStream *stream = g_memory_input_stream_new_from_data(bytes, length, NULL);
@@ -958,6 +995,7 @@ void tanuki_overlay_sheet(const unsigned char *bytes, size_t length, int frames,
     g_clear_object(&sheet);
     sheet = next;
     count = frames;
+    bounds_changed = TRUE;
     frame = 0;
     gtk_widget_queue_draw_area(surface, x, y, size, size);
 }
@@ -965,7 +1003,7 @@ void tanuki_overlay_sheet(const unsigned char *bytes, size_t length, int frames,
 void tanuki_overlay_update(GdkMonitor *monitor, int left, int top, int extent,
                            int transparent, int visible, int index, int flipped, const char *bubble, int bubble_style) {
     if (!surface) return;
-    gboolean redraw = pending_drop || flip_sprite != flipped;
+    gboolean redraw = pending_drop || bounds_changed || flip_sprite != flipped;
     flip_sprite = flipped;
     if (dragging) {
         GdkDisplay *display = gtk_widget_get_display(surface);
@@ -997,6 +1035,10 @@ void tanuki_overlay_update(GdkMonitor *monitor, int left, int top, int extent,
         g_set_object(&output, monitor);
         gtk_layer_set_monitor(GTK_WINDOW(surface), monitor);
     }
+    GdkRectangle screen;
+    gdk_monitor_get_geometry(monitor, &screen);
+    constrain_sprite(sprite_bounds(insets, extent, flip_sprite), screen.width, screen.height, &left, &top);
+    bounds_changed = FALSE;
     if (redraw || (!dragging && (x != left || y != top)) || size != extent || click_through != transparent) {
         if (!dragging) { x = left; y = top; }
         size = extent;

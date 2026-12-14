@@ -18,5 +18,6 @@ fn main() {
     }
     build.compile("tanuki_overlay");
     println!("cargo:rerun-if-changed=src/overlay.c");
+    println!("cargo:rerun-if-changed=src/sprite_bounds.h");
     tauri_build::build()
 }

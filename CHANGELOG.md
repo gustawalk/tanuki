@@ -1,5 +1,11 @@
 # Tanuki changelog
 
+## [0.4.1]
+
+- Keep desktop pets anchored to the widest artwork across all animations when switching states.
+- Improve sprite hit areas, edge placement, drag bounds, and speech-bubble positioning for transparent sprites.
+- Expand pet animation guidance with checks for facial likeness, downward gazes, blink transitions, and stationary limb consistency.
+
 ## [0.4.0]
 
 - Interrupting a Codex turn clears the pet’s working state. Run Agent hook setup again to add the Interrupt hook to an existing installation.
