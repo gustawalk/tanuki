@@ -300,6 +300,7 @@ pub struct Settings {
     pub pet: String,
     pub tray_icon: Option<TrayIconStyle>,
     pub commands: Vec<CustomCommand>,
+    pub orchestrator: Option<crate::orch_talk::Settings>,
 }
 
 impl Default for Settings {
@@ -320,6 +321,7 @@ impl Default for Settings {
             pet: DEFAULT_ID.into(),
             tray_icon: None,
             commands: Vec::new(),
+            orchestrator: None,
         }
     }
 }
@@ -713,6 +715,27 @@ mod tests {
             serde_json::from_str::<TrayIconStyle>(r#""paw""#).unwrap(),
             TrayIconStyle::Paw
         );
+    }
+
+    #[test]
+    fn orchestrator_preferences_survive_reload_and_support_legacy_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::load(directory.path().into()).unwrap();
+        assert!(store.saved.settings.orchestrator.is_none());
+
+        let executable = directory.path().join("orch");
+        for enabled in [true, false] {
+            let mut next = store.saved.clone();
+            next.settings.orchestrator = Some(crate::orch_talk::Settings {
+                enabled,
+                executable: Some(executable.clone()),
+            });
+            store.commit(next).unwrap();
+            store = Store::load(directory.path().into()).unwrap();
+            let settings = store.saved.settings.orchestrator.as_ref().unwrap();
+            assert_eq!(settings.enabled, enabled);
+            assert_eq!(settings.executable.as_ref(), Some(&executable));
+        }
     }
 
     #[test]

@@ -53,6 +53,7 @@ struct AppData {
     route: &'static str,
     route_revision: u64,
     overlay_supported: bool,
+    orch_revision: u64,
     issue: Option<String>,
     last_activity: Instant,
     idle_delays: Option<(Duration, Duration)>,
@@ -70,7 +71,7 @@ type Managed = Mutex<AppData>;
 #[derive(Serialize)]
 struct View {
     settings: Settings,
-    orch_talk: bool,
+    orchestrator: orch_talk::Settings,
     monitors: Vec<MonitorInfo>,
     installed: Vec<String>,
     pet_name: String,
@@ -94,7 +95,7 @@ fn view(data: State<'_, Managed>, update: State<'_, updates::Managed>) -> View {
     let data = data.lock().unwrap();
     let saved = &data.store.saved;
     View {
-        orch_talk: orch_talk::enabled(),
+        orchestrator: saved.settings.orchestrator.clone().unwrap_or_default(),
         settings: saved.settings.clone(),
         update: update.lock().unwrap().view(),
         monitors: data.monitors.clone(),
@@ -221,6 +222,28 @@ struct CommandResult {
     text: String,
     clipboard: Option<String>,
     copied: bool,
+    #[serde(skip)]
+    assistant_reply: bool,
+}
+
+#[tauri::command]
+fn save_orchestrator(data: State<'_, Managed>, settings: orch_talk::Settings) -> Result<(), String> {
+    if settings.executable.as_ref().is_some_and(|path| !path.is_absolute()) {
+        return Err("Enter an absolute path to orch, or leave it blank for automatic discovery.".into());
+    }
+    let mut data = data.lock().unwrap();
+    let mut next = data.store.saved.clone();
+    next.settings.orchestrator = Some(settings);
+    data.store.commit(next)?;
+    data.orch_revision += 1;
+    Ok(())
+}
+
+#[tauri::command]
+async fn check_orchestrator(app: AppHandle, settings: orch_talk::Settings) -> Result<(), String> {
+    let home = app.path().home_dir().ok();
+    let path = orch_talk::executable(&settings, home.as_deref())?;
+    orch_talk::attention(path).await.map(|_| ())
 }
 
 #[tauri::command]
@@ -233,19 +256,25 @@ async fn execute_command(
     input: String,
     quick: bool,
 ) -> Result<CommandResult, String> {
-    if orch_talk::enabled() && !input.trim_start().starts_with('/') {
-        let text = orch_talk::send(input).await?;
-        return Ok(CommandResult { text, clipboard: None, copied: false });
+    let state = app.state::<Managed>();
+    let settings = {
+        let mut data = state.lock().unwrap();
+        data.mark_activity();
+        data.store.saved.settings.orchestrator.clone().unwrap_or_default()
+    };
+    if settings.enabled && !input.trim_start().starts_with('/') {
+        let home = app.path().home_dir().ok();
+        let path = orch_talk::executable(&settings, home.as_deref())?;
+        let text = orch_talk::send(path, input).await?;
+        return Ok(CommandResult { text, clipboard: None, copied: false, assistant_reply: true });
     }
     let input = if quick && !input.trim_start().starts_with('/') {
         format!("/{}", input.trim_start())
     } else {
         input
     };
-    let state = app.state::<Managed>();
     let request = {
-        let mut data = state.lock().unwrap();
-        data.mark_activity();
+        let data = state.lock().unwrap();
         evaluate(
             &input,
             &data.store.saved.settings.commands,
@@ -350,6 +379,7 @@ async fn execute_command(
         ),
         clipboard,
         copied,
+        assistant_reply: false,
     })
 }
 
@@ -877,6 +907,8 @@ fn run_overlay(
     let mut quick_in_flight = false;
     let mut orch_attention = std::collections::HashSet::new();
     let mut next_orch_check = Instant::now();
+    let mut orch_revision = None;
+    let home = app.path().home_dir().ok();
     let (orch_tx, orch_rx) = std::sync::mpsc::channel();
     const THINKING: &str = "Thinking…";
     let mut yawned = false;
@@ -886,16 +918,32 @@ fn run_overlay(
         let mut data = managed.lock().unwrap();
         let mut next = None;
         let time = now();
-        if orch_talk::enabled() && Instant::now() >= next_orch_check {
-            next_orch_check = Instant::now() + Duration::from_secs(5);
-            let sender = orch_tx.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Ok(ids) = orch_talk::attention().await {
-                    let _ = sender.send(ids);
-                }
-            });
+        let settings = data.store.saved.settings.orchestrator.as_ref();
+        let enabled = settings.is_some_and(|settings| settings.enabled);
+        if orch_revision != Some(data.orch_revision) {
+            orch_revision = Some(data.orch_revision);
+            overlay.set_talk_mode(enabled);
+            orch_attention.clear();
+            next_orch_check = Instant::now();
         }
-        while let Ok(ids) = orch_rx.try_recv() {
+        if let Some(settings) = settings.filter(|settings| settings.enabled)
+            && Instant::now() >= next_orch_check
+        {
+            next_orch_check = Instant::now() + Duration::from_secs(5);
+            if let Ok(path) = orch_talk::executable(settings, home.as_deref()) {
+                let sender = orch_tx.clone();
+                let revision = data.orch_revision;
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(ids) = orch_talk::attention(path).await {
+                        let _ = sender.send((revision, ids));
+                    }
+                });
+            }
+        }
+        while let Ok((revision, ids)) = orch_rx.try_recv() {
+            if revision != data.orch_revision || !enabled {
+                continue;
+            }
             if ids.difference(&orch_attention).next().is_some() {
                 let message = "The Assistant needs your approval. Open Orchestrator.";
                 overlay.attention();
@@ -987,9 +1035,8 @@ fn run_overlay(
                     let handle = app.clone();
                     let sender = quick_tx.clone();
                     tauri::async_runtime::spawn(async move {
-                        let talking = orch_talk::enabled() && !input.trim_start().starts_with('/');
                         let result = execute_command(handle, input.clone(), true).await.map(|result| {
-                            if talking { result.text } else { quick_confirmation(&input, result) }
+                            if result.assistant_reply { result.text } else { quick_confirmation(&input, result) }
                         });
                         let _ = sender.send(result);
                     });
@@ -1357,6 +1404,14 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
         .setup(move |app| {
             let root = app.path().app_local_data_dir()?;
             let mut store = Store::load(root)?;
+            if store.saved.settings.orchestrator.is_none()
+                && let Some(path) = orch_talk::legacy_executable()
+            {
+                store.saved.settings.orchestrator = Some(orch_talk::Settings {
+                    enabled: true,
+                    executable: Some(path),
+                });
+            }
             let mut issue = None;
             let pet = match store.read_pet(&store.saved.settings.pet) {
                 Ok(pet) => pet,
@@ -1386,6 +1441,7 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
                 route: "commands",
                 route_revision: 0,
                 overlay_supported: overlay.supported,
+                orch_revision: 0,
                 issue,
                 last_activity: Instant::now(),
                 idle_delays: None,
@@ -1423,6 +1479,8 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
             updates::open_app_releases,
             view,
             save_settings,
+            save_orchestrator,
+            check_orchestrator,
             save_chatter,
             preview_fact,
             run_command,

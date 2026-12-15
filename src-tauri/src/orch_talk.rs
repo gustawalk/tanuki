@@ -1,39 +1,70 @@
-use std::{collections::HashSet, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use tokio::{io::AsyncWriteExt, process::Command, sync::Mutex, time::timeout};
 
 static SEND: Mutex<()> = Mutex::const_new(());
 
-fn executable() -> Option<PathBuf> {
+pub fn legacy_executable() -> Option<PathBuf> {
     std::env::var_os("TANUKI_ORCH_BRIDGE")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
 
-pub fn enabled() -> bool {
-    executable().is_some()
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct Settings {
+    pub enabled: bool,
+    pub executable: Option<PathBuf>,
 }
 
-pub async fn send(text: String) -> Result<String, String> {
+pub fn executable(settings: &Settings, home: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(path) = &settings.executable {
+        if !path.is_absolute() || !path.is_file() {
+            return Err("Select the absolute path to the installed orch executable.".into());
+        }
+        return Ok(path.clone());
+    }
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&search)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(format!("orch{}", std::env::consts::EXE_SUFFIX)))
+        .chain(home.map(|dir| {
+            dir.join(".local")
+                .join("bin")
+                .join(format!("orch{}", std::env::consts::EXE_SUFFIX))
+        }))
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            "Orchestrator was not found. Install it or enter the absolute path to orch.".into()
+        })
+}
+
+pub async fn send(executable: PathBuf, text: String) -> Result<String, String> {
     if text.trim().is_empty() || text.len() > 16_384 {
         return Err("Enter up to 16 KiB of text.".into());
     }
     let _send = SEND
         .try_lock()
         .map_err(|_| "The Assistant is still handling your previous message.")?;
-    call("send", Some(text), Duration::from_secs(185)).await
+    call(executable, "send", Some(text), Duration::from_secs(185)).await
 }
 
-pub async fn attention() -> Result<HashSet<String>, String> {
-    let output = call("attention", None, Duration::from_secs(5)).await?;
+pub async fn attention(executable: PathBuf) -> Result<HashSet<String>, String> {
+    let output = call(executable, "attention", None, Duration::from_secs(5)).await?;
     serde_json::from_str(&output).map_err(|error| error.to_string())
 }
 
-async fn call(mode: &str, text: Option<String>, limit: Duration) -> Result<String, String> {
-    let executable = executable().ok_or("Orchestrator Talk mode is disabled.")?;
-    if !executable.is_absolute() {
-        return Err("TANUKI_ORCH_BRIDGE must be the absolute path to orch.".into());
-    }
+async fn call(
+    executable: PathBuf,
+    mode: &str,
+    text: Option<String>,
+    limit: Duration,
+) -> Result<String, String> {
     let mut child = Command::new(executable)
         .args(["tanuki-bridge", mode])
         .stdin(if text.is_some() {

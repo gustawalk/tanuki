@@ -30,7 +30,7 @@ const AppInfo = lazy(() => import("./AppInfo").then((m) => ({ default: m.AppInfo
 const PetsPage = lazy(() => import("./Pets").then((m) => ({ default: m.PetsPage })));
 const AdvancedPage = lazy(() => import("./Advanced").then((m) => ({ default: m.AdvancedPage })));
 
-type Page = "commands" | "inbox" | "pets" | "settings" | "advanced" | "app";
+type Page = "commands" | "inbox" | "pets" | "settings" | "integrations" | "advanced" | "app";
 type Entry = { name: string; usage: string; description: string };
 type CustomCommand = { name: string; executable: string; args: string[]; timeout_ms: number; auto_copy: boolean };
 const defaultPetSize = 128;
@@ -73,8 +73,9 @@ type Settings = {
   hidden: boolean; asleep: boolean; idle_behavior: IdleBehavior; theme: Theme; pet: string; tray_icon: TrayIcon | null; commands: CustomCommand[];
 };
 type Notice = { id: number; title: string; detail: string; at: number; read: boolean };
+type OrchestratorSettings = { enabled: boolean; executable: string | null };
 type View = {
-  orch_talk: boolean;
+  orchestrator: OrchestratorSettings;
   pet_revision: number;
   settings: Settings;
   monitors: { id: string; name: string }[];
@@ -176,6 +177,9 @@ function App() {
           <button className={page === "settings" ? "nav active" : "nav"} onClick={() => setPage("settings")} aria-current={page === "settings" ? "page" : undefined}>
             <UiIcon name="settings" className="nav-icon" /> Settings
           </button>
+          <button className={page === "integrations" ? "nav active" : "nav"} onClick={() => setPage("integrations")} aria-current={page === "integrations" ? "page" : undefined}>
+            <UiIcon name="sliders" className="nav-icon" /> Integrations
+          </button>
           <button className={page === "advanced" ? "nav active" : "nav"} onClick={() => setPage("advanced")} aria-current={page === "advanced" ? "page" : undefined}>
             <UiIcon name="sliders" className="nav-icon" /> Advanced
           </button>
@@ -186,11 +190,12 @@ function App() {
         </nav>
         <div className="sidebar-footer"><kbd>Esc</kbd> Close palette</div>
       </aside>
-      <main className={page === "settings" || page === "advanced" || page === "app" ? "settings-main" : undefined}>
+      <main className={page === "settings" || page === "integrations" || page === "advanced" || page === "app" ? "settings-main" : undefined}>
         {(issue || view?.issue) && <p className="error" role="alert">{issue || view?.issue}</p>}
         {view ? <>
           <div hidden={page !== "commands"}><Palette view={view} refresh={refresh} /></div>
           {page === "inbox" && <Inbox view={view} refresh={refresh} />}
+          {page === "integrations" && <Integrations saved={view.orchestrator} refresh={refresh} />}
           <Suspense fallback={page !== "commands" && <p className="page-loading" role="status">Loading…</p>}>
             {page === "pets" && <PetsPage installed={view.installed} activeId={view.settings.pet} refresh={refresh} />}
             {page === "settings" && <SettingsPage view={view} refresh={refresh} openPets={() => setPage("pets")} />}
@@ -201,6 +206,56 @@ function App() {
       </main>
     </div>
   );
+}
+
+function Integrations({ saved, refresh }: { saved: OrchestratorSettings; refresh: () => Promise<void> }) {
+  const [enabled, setEnabled] = useState(saved.enabled);
+  const [executable, setExecutable] = useState(saved.executable ?? "");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const settings = { enabled, executable: executable.trim() || null };
+  const changed = settings.enabled !== saved.enabled || settings.executable !== saved.executable;
+
+  async function apply(action: "save_orchestrator" | "check_orchestrator") {
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      await invoke(action, { settings });
+      if (action === "save_orchestrator") {
+        await refresh();
+        setStatus(enabled ? "Orchestrator enabled." : "Orchestrator disabled.");
+      } else {
+        setStatus("Connected to Orchestrator.");
+      }
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <header className="page-heading"><h1 tabIndex={-1}>Integrations</h1></header>
+    <form className="settings" onSubmit={(event) => { event.preventDefault(); void apply("save_orchestrator"); }}>
+      <fieldset disabled={busy}>
+        <legend>Orchestrator Assistant</legend>
+        <label className="check"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /> Enable Talk mode</label>
+        <p className="muted">Send plain text to the Assistant and use a slash for Tanuki commands, such as /uuid.</p>
+        <label>Orchestrator executable
+          <input type="text" value={executable} onChange={(event) => setExecutable(event.target.value)} placeholder="Find orch automatically" spellCheck={false} autoComplete="off" />
+        </label>
+        <p className="muted">Orchestrator must be installed and running. Enter its full executable path if Tanuki cannot find it.</p>
+        <div className="actions">
+          <button type="submit" className="primary" disabled={!changed}>Save</button>
+          <button type="button" onClick={() => void apply("check_orchestrator")}>Test connection</button>
+        </div>
+      </fieldset>
+      {status && <p role="status">{status}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+    </form>
+  </>;
 }
 
 function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }) {
@@ -232,7 +287,7 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
     ...(isCep ? [{ flag: "--prefix", description: "Start the CEP with 1 to 7 digits" }] : []),
   ];
   if (needsState) docOptions.push(...view.cep_states.map((uf) => ({ flag: uf, description: "Look up an address in " + uf })));
-  const matches = view.orch_talk && !input.trimStart().startsWith("/") ? [] : docQuery ? docOptions.filter(({ flag }) => flag.toLowerCase().startsWith(docQuery[2].toLowerCase())).map(({ flag, description }) => ({
+  const matches = view.orchestrator.enabled && !input.trimStart().startsWith("/") ? [] : docQuery ? docOptions.filter(({ flag }) => flag.toLowerCase().startsWith(docQuery[2].toLowerCase())).map(({ flag, description }) => ({
     name: docQuery[1].toLowerCase() + " " + flag,
     usage: "/" + docQuery[1].toLowerCase() + " " + flag,
     description,
@@ -279,7 +334,7 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
       select(active);
       return;
     }
-    if (input.trim()) void execute(view.orch_talk || input.trimStart().startsWith("/") ? input : "/" + input.trimStart());
+    if (input.trim()) void execute(view.orchestrator.enabled || input.trimStart().startsWith("/") ? input : "/" + input.trimStart());
   }
 
   function navigate(event: KeyboardEvent<HTMLInputElement>) {
@@ -305,13 +360,13 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
 
   return <>
     <header className="page-heading">
-      <h1 tabIndex={-1}>{view.orch_talk ? "Orchestrator Assistant" : "Command palette"}</h1>
+      <h1 tabIndex={-1}>{view.orchestrator.enabled ? "Orchestrator Assistant" : "Command palette"}</h1>
     </header>
     <form className="command-field" onSubmit={submit}>
       <span aria-hidden="true">›</span>
       <input
         id="command-input" ref={field} spellCheck={false} value={input}
-        autoComplete="off" aria-label={view.orch_talk ? "Message or slash command" : "Slash command"} placeholder={view.orch_talk ? "Talk to the Assistant or type /command" : "Type a command"}
+        autoComplete="off" aria-label={view.orchestrator.enabled ? "Message or slash command" : "Slash command"} placeholder={view.orchestrator.enabled ? "Talk to the Assistant or type /command" : "Type a command"}
         role="combobox" aria-autocomplete="list" aria-expanded={matches.length > 0}
         aria-controls="command-list" aria-activedescendant={active ? `command-${encodeURIComponent(active.name)}` : undefined}
         onChange={(event) => { setInput(event.target.value); setSelection(0); }}
@@ -319,7 +374,7 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
       />
       <button type="submit" disabled={busy || (!input && !active)} aria-label="Run command"><kbd>↵</kbd></button>
     </form>
-    {busy && <p role="status" className="muted">{view.orch_talk && !input.trimStart().startsWith("/") ? "Waiting for the Assistant…" : "Running command…"}</p>}
+    {busy && <p role="status" className="muted">{view.orchestrator.enabled && !input.trimStart().startsWith("/") ? "Waiting for the Assistant…" : "Running command…"}</p>}
     {error && <pre className="error" role="alert">{error}</pre>}
     {result && <section className="result" aria-live="polite" aria-label="Command result">
       <div className="result-heading"><strong>Result</strong>{result.text &&

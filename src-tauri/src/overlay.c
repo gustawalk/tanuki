@@ -579,6 +579,12 @@ static void entry_changed(GtkEditable *editable, gpointer data) {
     }
 }
 
+void tanuki_overlay_set_talk_mode(int enabled) {
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), enabled
+        ? "Talk to the Assistant or type /command" : "Type a command");
+    entry_changed(GTK_EDITABLE(entry), NULL);
+}
+
 static void accept_suggestion(void) {
     if (submitting || suggestion_count == 0) return;
     const char *text = gtk_entry_get_text(GTK_ENTRY(entry));
@@ -871,8 +877,7 @@ int tanuki_overlay_init(Action callback, Submit submit, Complete complete) {
     entry = gtk_entry_new();
     gtk_entry_set_width_chars(GTK_ENTRY(entry), 9);
     gtk_entry_set_max_length(GTK_ENTRY(entry), 4096);
-    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), g_getenv("TANUKI_ORCH_BRIDGE") && *g_getenv("TANUKI_ORCH_BRIDGE")
-        ? "Talk to the Assistant or type /command" : "Type a command");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Type a command");
     gtk_box_pack_start(GTK_BOX(input_row), entry, TRUE, TRUE, 0);
     gtk_widget_show(entry);
     suggestion_row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);

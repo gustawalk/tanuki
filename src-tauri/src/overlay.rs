@@ -5,7 +5,7 @@ use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, mpsc},
+    sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -21,6 +21,7 @@ unsafe extern "C" {
         complete: extern "C" fn(*const c_char, *mut c_char, usize) -> c_int,
     ) -> c_int;
     fn tanuki_overlay_command_finished(succeeded: c_int);
+    fn tanuki_overlay_set_talk_mode(enabled: c_int);
     fn tanuki_overlay_holding_balloon() -> c_int;
     fn tanuki_overlay_set_theme(theme: c_int);
     fn tanuki_overlay_reset_bounds();
@@ -66,6 +67,7 @@ pub enum Action {
 }
 
 static ACTIONS: OnceLock<mpsc::Sender<Action>> = OnceLock::new();
+static TALK_MODE: AtomicBool = AtomicBool::new(false);
 static CUSTOM_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static FACT_TOPICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -84,7 +86,7 @@ extern "C" fn complete(input: *const c_char, output: *mut c_char, capacity: usiz
     let Ok(input) = unsafe { CStr::from_ptr(input) }.to_str() else {
         return 0;
     };
-    if crate::orch_talk::enabled() && !input.starts_with('/') {
+    if TALK_MODE.load(Ordering::Relaxed) && !input.starts_with('/') {
         return 0;
     }
     let input = input.strip_prefix('/').unwrap_or(input).to_lowercase();
@@ -482,6 +484,13 @@ impl Overlay {
 
     pub fn holding_balloon(&self) -> bool {
         self.was_visible && unsafe { tanuki_overlay_holding_balloon() != 0 }
+    }
+
+    pub fn set_talk_mode(&self, enabled: bool) {
+        TALK_MODE.store(enabled, Ordering::Relaxed);
+        if self.supported {
+            unsafe { tanuki_overlay_set_talk_mode(enabled.into()) };
+        }
     }
 
     pub fn command_finished(&self, succeeded: bool) {
