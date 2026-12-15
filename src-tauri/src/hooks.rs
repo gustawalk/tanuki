@@ -1,19 +1,20 @@
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, sync::Mutex};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 static CONFIG_WRITE: Mutex<()> = Mutex::new(());
 
-#[tauri::command]
-pub fn install_agent_hooks(agent: String) -> Result<String, String> {
-    let _guard = CONFIG_WRITE
-        .lock()
-        .map_err(|_| "Hook setup is unavailable.")?;
+fn config_path(agent: &str) -> Result<(PathBuf, &'static str), String> {
     let home = || {
         std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or("Home directory is unavailable.")
     };
-    let (path, snippet) = match agent.as_str() {
+    Ok(match agent {
         "codex" => {
             let root = match std::env::var_os("CODEX_HOME") {
                 Some(root) => PathBuf::from(root),
@@ -35,19 +36,85 @@ pub fn install_agent_hooks(agent: String) -> Result<String, String> {
             )
         }
         _ => return Err("Unknown agent.".into()),
-    };
-    let mut config: Value = match fs::read(&path) {
+    })
+}
+
+fn read_config(path: &Path) -> Result<Value, String> {
+    match fs::read(path) {
         Ok(content) => serde_json::from_slice(&content)
-            .map_err(|e| format!("Existing config is invalid: {e}"))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(error) => return Err(error.to_string()),
-    };
+            .map_err(|error| format!("Existing config is invalid: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn hook_command(agent: &str) -> Result<String, String> {
     let executable = match std::env::var_os("APPIMAGE") {
         Some(path) => PathBuf::from(path),
         None => std::env::current_exe().map_err(|error| error.to_string())?,
     };
+    let metadata = fs::metadata(&executable).map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+        return Err("The Tanuki hook executable is unavailable.".into());
+    }
     let executable = executable.to_str().ok_or("The Tanuki path is not UTF-8.")?;
-    let command = format!("'{}' hook {agent}", executable.replace('\'', "'\"'\"'"));
+    Ok(format!(
+        "'{}' hook {agent}",
+        executable.replace('\'', "'\"'\"'")
+    ))
+}
+
+fn active_group(group: &Value) -> bool {
+    group
+        .get("matcher")
+        .is_none_or(|matcher| matches!(matcher.as_str(), Some("" | "*")))
+        && group["enabled"].as_bool() != Some(false)
+}
+
+fn configured(group: &Value, command: &str) -> bool {
+    active_group(group)
+        && group["hooks"].as_array().is_some_and(|items| {
+            items.iter().any(|item| {
+                item["type"] == "command"
+                    && item["command"] == command
+                    && item["enabled"].as_bool() != Some(false)
+            })
+        })
+}
+
+fn hooks_ready(config: &Value, template: &Value, command: &str) -> bool {
+    config["disableAllHooks"].as_bool() != Some(true)
+        && template["hooks"].as_object().is_some_and(|events| {
+            events.keys().all(|event| {
+                config["hooks"][event]
+                    .as_array()
+                    .is_some_and(|groups| groups.iter().any(|group| configured(group, command)))
+            })
+        })
+}
+
+#[tauri::command]
+pub fn agent_hooks_ready(agent: String) -> Result<bool, String> {
+    let (path, snippet) = config_path(&agent)?;
+    let config = read_config(&path)?;
+    let template = serde_json::from_str(snippet).map_err(|err| err.to_string())?;
+    Ok(hooks_ready(&config, &template, &hook_command(&agent)?))
+}
+
+#[tauri::command]
+pub fn install_agent_hooks(agent: String) -> Result<String, String> {
+    let _guard = CONFIG_WRITE
+        .lock()
+        .map_err(|_| "Hook setup is unavailable.")?;
+    let (path, snippet) = config_path(&agent)?;
+    let mut config = read_config(&path)?;
+    if config["disableAllHooks"].as_bool() == Some(true) {
+        return Err(
+            "Hooks are disabled in the agent configuration. Enable them there before retrying."
+                .into(),
+        );
+    }
+    let command = hook_command(&agent)?;
     let config_root = config
         .as_object_mut()
         .ok_or("Expected an agent configuration object.")?;
@@ -69,16 +136,17 @@ pub fn install_agent_hooks(agent: String) -> Result<String, String> {
         let mut definition = definitions[0].clone();
         definition["hooks"][0]["command"] = json!(command);
         let legacy = format!("tanuki hook {agent}");
-        if !existing.iter().any(|group| {
-            group["hooks"]
-                .as_array()
-                .is_some_and(|items| items.iter().any(|item| item["command"] == command))
-        }) {
+        if !existing.iter().any(|group| configured(group, &command)) {
             if let Some(item) = existing
                 .iter_mut()
+                .filter(|group| active_group(group))
                 .filter_map(|group| group["hooks"].as_array_mut())
                 .flatten()
-                .find(|item| item["command"] == legacy)
+                .find(|item| {
+                    item["type"] == "command"
+                        && item["command"] == legacy
+                        && item["enabled"].as_bool() != Some(false)
+                })
             {
                 item["command"] = json!(command);
             } else {
@@ -96,4 +164,32 @@ pub fn install_agent_hooks(agent: String) -> Result<String, String> {
         "Claude Code hooks saved. Reopen Claude Code and review them with /hooks."
     }
     .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readiness_requires_every_enabled_hook_for_the_current_executable() {
+        for agent in ["codex", "claude"] {
+            let (_, snippet) = config_path(agent).unwrap();
+            let template: Value = serde_json::from_str(snippet).unwrap();
+            let mut config = template.clone();
+            let command = format!("tanuki hook {agent}");
+            assert!(hooks_ready(&config, &template, &command));
+            assert!(!hooks_ready(&config, &template, "/different/tanuki hook"));
+            config["hooks"]["SubagentStart"][0]["matcher"] = json!("one-profile");
+            assert!(!hooks_ready(&config, &template, &command));
+            config = template.clone();
+            config["hooks"]
+                .as_object_mut()
+                .unwrap()
+                .remove("SubagentStop");
+            assert!(!hooks_ready(&config, &template, &command));
+            config = template.clone();
+            config["disableAllHooks"] = json!(true);
+            assert!(!hooks_ready(&config, &template, &command));
+        }
+    }
 }

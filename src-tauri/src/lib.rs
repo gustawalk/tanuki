@@ -1492,6 +1492,7 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
         })
         .invoke_handler(tauri::generate_handler![
             hooks::install_agent_hooks,
+            hooks::agent_hooks_ready,
             updates::check_app_update,
             updates::download_app_update,
             updates::open_app_releases,
