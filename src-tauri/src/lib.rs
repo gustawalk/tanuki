@@ -5,6 +5,7 @@ mod ipc;
 mod japanese;
 mod model;
 mod overlay;
+mod orch_talk;
 mod remote;
 mod speech;
 mod tray;
@@ -69,6 +70,7 @@ type Managed = Mutex<AppData>;
 #[derive(Serialize)]
 struct View {
     settings: Settings,
+    orch_talk: bool,
     monitors: Vec<MonitorInfo>,
     installed: Vec<String>,
     pet_name: String,
@@ -92,6 +94,7 @@ fn view(data: State<'_, Managed>, update: State<'_, updates::Managed>) -> View {
     let data = data.lock().unwrap();
     let saved = &data.store.saved;
     View {
+        orch_talk: orch_talk::enabled(),
         settings: saved.settings.clone(),
         update: update.lock().unwrap().view(),
         monitors: data.monitors.clone(),
@@ -230,6 +233,10 @@ async fn execute_command(
     input: String,
     quick: bool,
 ) -> Result<CommandResult, String> {
+    if orch_talk::enabled() && !input.trim_start().starts_with('/') {
+        let text = orch_talk::send(input).await?;
+        return Ok(CommandResult { text, clipboard: None, copied: false });
+    }
     let input = if quick && !input.trim_start().starts_with('/') {
         format!("/{}", input.trim_start())
     } else {
@@ -868,6 +875,9 @@ fn run_overlay(
     let mut pending_fact = false;
     let (fact_tx, fact_rx) = std::sync::mpsc::channel::<(Instant, Result<facts::Fact, String>)>();
     let mut quick_in_flight = false;
+    let mut orch_attention = std::collections::HashSet::new();
+    let mut next_orch_check = Instant::now();
+    let (orch_tx, orch_rx) = std::sync::mpsc::channel();
     const THINKING: &str = "Thinking…";
     let mut yawned = false;
     let (quick_tx, quick_rx) = std::sync::mpsc::channel::<Result<String, String>>();
@@ -876,6 +886,28 @@ fn run_overlay(
         let mut data = managed.lock().unwrap();
         let mut next = None;
         let time = now();
+        if orch_talk::enabled() && Instant::now() >= next_orch_check {
+            next_orch_check = Instant::now() + Duration::from_secs(5);
+            let sender = orch_tx.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(ids) = orch_talk::attention().await {
+                    let _ = sender.send(ids);
+                }
+            });
+        }
+        while let Ok(ids) = orch_rx.try_recv() {
+            if ids.difference(&orch_attention).next().is_some() {
+                let message = "The Assistant needs your approval. Open Orchestrator.";
+                overlay.attention();
+                speech.enqueue(message.into());
+                if quick_in_flight || data.store.saved.settings.hidden || !overlay.supported {
+                    tauri::async_runtime::spawn(async move {
+                        let _ = desktop_notification("Orchestrator".into(), message.into()).await;
+                    });
+                }
+            }
+            orch_attention = ids;
+        }
         while let Ok(action) = overlay.actions.try_recv() {
             if matches!(action, Action::Hover)
                 && !data.store.saved.settings.idle_behavior.wake_on_hover
@@ -955,9 +987,10 @@ fn run_overlay(
                     let handle = app.clone();
                     let sender = quick_tx.clone();
                     tauri::async_runtime::spawn(async move {
-                        let result = execute_command(handle, input.clone(), true)
-                            .await
-                            .map(|result| quick_confirmation(&input, result));
+                        let talking = orch_talk::enabled() && !input.trim_start().starts_with('/');
+                        let result = execute_command(handle, input.clone(), true).await.map(|result| {
+                            if talking { result.text } else { quick_confirmation(&input, result) }
+                        });
                         let _ = sender.send(result);
                     });
                 }

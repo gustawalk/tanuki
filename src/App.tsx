@@ -74,6 +74,7 @@ type Settings = {
 };
 type Notice = { id: number; title: string; detail: string; at: number; read: boolean };
 type View = {
+  orch_talk: boolean;
   pet_revision: number;
   settings: Settings;
   monitors: { id: string; name: string }[];
@@ -231,7 +232,7 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
     ...(isCep ? [{ flag: "--prefix", description: "Start the CEP with 1 to 7 digits" }] : []),
   ];
   if (needsState) docOptions.push(...view.cep_states.map((uf) => ({ flag: uf, description: "Look up an address in " + uf })));
-  const matches = docQuery ? docOptions.filter(({ flag }) => flag.toLowerCase().startsWith(docQuery[2].toLowerCase())).map(({ flag, description }) => ({
+  const matches = view.orch_talk && !input.trimStart().startsWith("/") ? [] : docQuery ? docOptions.filter(({ flag }) => flag.toLowerCase().startsWith(docQuery[2].toLowerCase())).map(({ flag, description }) => ({
     name: docQuery[1].toLowerCase() + " " + flag,
     usage: "/" + docQuery[1].toLowerCase() + " " + flag,
     description,
@@ -278,7 +279,7 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
       select(active);
       return;
     }
-    if (input.trim()) void execute(input.trimStart().startsWith("/") ? input : "/" + input.trimStart());
+    if (input.trim()) void execute(view.orch_talk || input.trimStart().startsWith("/") ? input : "/" + input.trimStart());
   }
 
   function navigate(event: KeyboardEvent<HTMLInputElement>) {
@@ -304,13 +305,13 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
 
   return <>
     <header className="page-heading">
-      <h1 tabIndex={-1}>Command palette</h1>
+      <h1 tabIndex={-1}>{view.orch_talk ? "Orchestrator Assistant" : "Command palette"}</h1>
     </header>
     <form className="command-field" onSubmit={submit}>
       <span aria-hidden="true">›</span>
       <input
         id="command-input" ref={field} spellCheck={false} value={input}
-        autoComplete="off" aria-label="Slash command" placeholder="Type a command"
+        autoComplete="off" aria-label={view.orch_talk ? "Message or slash command" : "Slash command"} placeholder={view.orch_talk ? "Talk to the Assistant or type /command" : "Type a command"}
         role="combobox" aria-autocomplete="list" aria-expanded={matches.length > 0}
         aria-controls="command-list" aria-activedescendant={active ? `command-${encodeURIComponent(active.name)}` : undefined}
         onChange={(event) => { setInput(event.target.value); setSelection(0); }}
@@ -318,7 +319,7 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
       />
       <button type="submit" disabled={busy || (!input && !active)} aria-label="Run command"><kbd>↵</kbd></button>
     </form>
-    {busy && <p role="status" className="muted">Running command…</p>}
+    {busy && <p role="status" className="muted">{view.orch_talk && !input.trimStart().startsWith("/") ? "Waiting for the Assistant…" : "Running command…"}</p>}
     {error && <pre className="error" role="alert">{error}</pre>}
     {result && <section className="result" aria-live="polite" aria-label="Command result">
       <div className="result-heading"><strong>Result</strong>{result.text &&

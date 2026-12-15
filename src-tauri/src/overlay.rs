@@ -84,7 +84,10 @@ extern "C" fn complete(input: *const c_char, output: *mut c_char, capacity: usiz
     let Ok(input) = unsafe { CStr::from_ptr(input) }.to_str() else {
         return 0;
     };
-    let input = input.to_lowercase();
+    if crate::orch_talk::enabled() && !input.starts_with('/') {
+        return 0;
+    }
+    let input = input.strip_prefix('/').unwrap_or(input).to_lowercase();
     let document_option = input.split_once(' ').and_then(|(name, tail)| {
         if !matches!(name, "cpf" | "cnpj" | "cep") {
             return None;
