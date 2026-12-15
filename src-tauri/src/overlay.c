@@ -29,7 +29,8 @@ static int bubble_content_height, bubble_viewport_height, bubble_scroll;
 static gboolean pointer_inside_surface;
 static double pointer_x, pointer_y;
 static guint dismiss_timeout;
-static gboolean entry_focused, submitting;
+static gboolean entry_focused, submitting, talk_mode;
+static gchar *submitted_draft;
 static const double idle_prompt_opacity = .5;
 static const gint64 prompt_fade_us = 160 * 1000;
 static guint prompt_tick;
@@ -159,13 +160,13 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
         return FALSE;
     }
     paint_sprite(cr, x, y, size);
-    const char *text = submitting ? "Thinking…" : message;
+    const char *text = message;
     if (text && *text) {
         GdkRectangle pet = pet_bounds();
         GtkAllocation rect;
         gtk_widget_get_allocation(widget, &rect);
         gboolean address = g_str_has_prefix(text, "CEP ");
-        int style = submitting ? BUBBLE_STANDARD : message_style;
+        int style = message_style;
         int width = MIN(address ? 304 : 248, rect.width - 12);
         if (width < 42) {
             set_bubble_bounds(bounds);
@@ -383,7 +384,10 @@ static double prompt_opacity(void) {
 }
 
 static void close_entry(gboolean clear) {
-    if (clear) gtk_entry_set_text(GTK_ENTRY(entry), "");
+    if (clear) {
+        g_clear_pointer(&submitted_draft, g_free);
+        gtk_entry_set_text(GTK_ENTRY(entry), "");
+    }
     stop_prompt_fade();
     cancel_dismiss();
     entry_focused = FALSE;
@@ -536,7 +540,12 @@ static void submit_entry(GtkEntry *field, gpointer data) {
         submitting = TRUE;
         gtk_editable_set_editable(GTK_EDITABLE(field), FALSE);
         cancel_dismiss();
-        entry_changed(GTK_EDITABLE(field), NULL);
+        if (talk_mode && *text != '/') {
+            submitted_draft = g_strdup(gtk_entry_get_text(field));
+            gtk_entry_set_text(field, "");
+        } else {
+            entry_changed(GTK_EDITABLE(field), NULL);
+        }
         submit_callback(text);
     }
     g_free(text);
@@ -580,6 +589,7 @@ static void entry_changed(GtkEditable *editable, gpointer data) {
 }
 
 void tanuki_overlay_set_talk_mode(int enabled) {
+    talk_mode = enabled;
     gtk_entry_set_placeholder_text(GTK_ENTRY(entry), enabled
         ? "Talk to the Assistant or type /command" : "Type a command");
     entry_changed(GTK_EDITABLE(entry), NULL);
@@ -630,10 +640,14 @@ void tanuki_overlay_command_finished(int succeeded) {
     if (succeeded) {
         gtk_entry_set_text(GTK_ENTRY(entry), "");
     } else {
-        entry_changed(GTK_EDITABLE(entry), NULL);
+        if (submitted_draft)
+            gtk_entry_set_text(GTK_ENTRY(entry), submitted_draft);
+        else
+            entry_changed(GTK_EDITABLE(entry), NULL);
         if (gtk_widget_get_visible(prompt))
             gtk_editable_select_region(GTK_EDITABLE(entry), 0, -1);
     }
+    g_clear_pointer(&submitted_draft, g_free);
     gtk_widget_queue_draw(surface);
 }
 

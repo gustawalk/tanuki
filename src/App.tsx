@@ -267,7 +267,7 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
   const [selection, setSelection] = useState(0);
   const [result, setResult] = useState<CommandResult | null>(null);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"assistant" | "command" | null>(null);
   const field = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const entries: Entry[] = [
@@ -310,14 +310,22 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
 
   async function execute(command: string) {
     if (busy) return;
-    setBusy(true);
+    const talking = view.orchestrator.enabled && !command.trimStart().startsWith("/");
+    setBusy(talking ? "assistant" : "command");
+    if (talking) setInput("");
     setError("");
     setResult(null);
     try {
       setResult(await invoke<CommandResult>("run_command", { input: command }));
-      await refresh();
-    } catch (reason) { setError(String(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) {
+      if (talking) setInput((draft) => draft || command);
+      setError(String(reason));
+      return;
+    } finally {
+      setBusy(null);
+    }
+    try { await refresh(); }
+    catch (reason) { setError(String(reason)); }
   }
 
   function select(entry: Entry) {
@@ -376,9 +384,9 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
         onChange={(event) => { setInput(event.target.value); setSelection(0); }}
         onKeyDown={navigate}
       />
-      <button type="submit" disabled={busy || (!input && !active)} aria-label="Run command"><kbd>↵</kbd></button>
+      <button type="submit" disabled={busy !== null || (!input && !active)} aria-label="Run command"><kbd>↵</kbd></button>
     </form>
-    {busy && <p role="status" className="muted">{view.orchestrator.enabled && !input.trimStart().startsWith("/") ? "Waiting for the Assistant…" : "Running command…"}</p>}
+    {busy && <p role="status" className="muted">{busy === "assistant" ? "Waiting for the Assistant…" : "Running command…"}</p>}
     {error && <pre className="error" role="alert">{error}</pre>}
     {result && <section className="result" aria-live="polite" aria-label="Command result">
       <div className="result-heading"><strong>Result</strong>{result.text &&
