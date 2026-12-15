@@ -114,10 +114,17 @@ kbd { font-size: 11px; padding: 1px 5px; background: var(--raised); border: 1px 
 .error { color: var(--error-fg); background: var(--error-bg); border-color: var(--error-border); }
 .muted { color: var(--muted); font-size: 12px; margin-top: 6px; }
 .notice-list { list-style: none; padding: 0; display: grid; gap: 5px; margin: 10px 0 18px; }
-.notice-list li { display: flex; gap: 9px; align-items: flex-start; padding: 10px; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; overflow-wrap: anywhere; }
-.notice-list li div { flex: 1; min-width: 0; }
+.notice-list > li { display: flex; gap: 9px; align-items: flex-start; padding: 10px; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; overflow-wrap: anywhere; }
+.notice-list > li > div { flex: 1; min-width: 0; }
 .notice-list p { white-space: pre-line; }
 .notice-list p, time { font-size: 12px; color: var(--muted); }
+.notice-reply { margin: 4px 0; font-size: 12px; }
+.notice-reply :is(h1, h2, h3, h4, h5, h6) { margin: 6px 0 4px; font-size: 13px; }
+.notice-reply :is(p, ul, ol, pre, blockquote) { margin: 4px 0; }
+.notice-reply p { color: inherit; }
+.notice-reply :is(ul, ol) { padding-inline-start: 20px; }
+.notice-reply pre { overflow: auto; }
+.notice-reply blockquote { padding-inline-start: 8px; border-inline-start: 2px solid var(--border); }
 .dot { height: 7px; width: 7px; border-radius: 50%; background: var(--accent); flex: 0 0 7px; margin-top: 7px; }
 .dot.read { background: var(--strong-border); }
 main.settings-main { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }

@@ -329,6 +329,8 @@ pub struct Notice {
     pub id: u64,
     pub title: String,
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
     pub at: i64,
     pub read: bool,
 }
@@ -419,12 +421,13 @@ impl Saved {
         Ok(())
     }
 
-    fn notice(&mut self, title: String, detail: String, at: i64) {
+    fn notice(&mut self, title: String, detail: String, reply: Option<String>, at: i64) {
         self.next_notice += 1;
         self.inbox.push(Notice {
             id: self.next_notice,
             title,
             detail,
+            reply,
             at,
             read: false,
         });
@@ -466,17 +469,14 @@ impl Saved {
                 }
                 detail.push_str(tool);
             }
-            if self.settings.chatter.agent_reply_previews
-                && let Some(preview) = &event.reply_preview
-            {
-                if !detail.is_empty() {
-                    detail.push('\n');
-                }
-                detail.push_str(preview);
-            }
+            let reply = event
+                .reply_preview
+                .clone()
+                .filter(|_| self.settings.chatter.agent_reply_previews);
             self.notice(
                 format!("{} · {}", source_label(&event.source), event.kind.label()),
                 detail,
+                reply,
                 now,
             );
         }
@@ -514,7 +514,7 @@ impl Saved {
                 ScheduleKind::Timer => "Timer finished",
                 ScheduleKind::Reminder => "Reminder",
             };
-            self.notice(title.into(), deadline.label.clone(), now);
+            self.notice(title.into(), deadline.label.clone(), None, now);
             changed = true;
         }
         (changed, ready)
@@ -679,6 +679,27 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inbox_stores_reply_separately_from_literal_context() {
+        let event = tanuki_event::normalize_hook(
+            "codex",
+            br#"{"hook_event_name":"Stop","session_id":"test","cwd":"/projects/**folder**","last_assistant_message":"**word**"}"#,
+        )
+        .unwrap();
+        let mut saved = Saved::default();
+        saved.settings.chatter.agent_session_title = false;
+        assert!(saved.absorb(&event, 100));
+        assert_eq!(saved.inbox[0].detail, "**folder**");
+        assert_eq!(saved.inbox[0].reply.as_deref(), Some("**word**"));
+
+        let legacy: Notice = serde_json::from_str(
+            r#"{"id":1,"title":"Old notice","detail":"Old detail","at":100,"read":false}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.detail, "Old detail");
+        assert!(legacy.reply.is_none());
+    }
 
     #[test]
     fn old_speech_timings_below_five_minutes_use_the_new_default() {

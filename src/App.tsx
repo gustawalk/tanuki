@@ -21,6 +21,7 @@ import planetTray from "../src-tauri/assets/tray/planet.png?inline";
 import { Select } from "./Select";
 import { AgentHookSetup } from "./AgentHookSetup";
 import type { AppUpdate } from "./AppInfo";
+import { ReplyMarkdown } from "./ReplyMarkdown";
 import { UiIcon } from "./UiIcon";
 import type { Chatter, Fact } from "./Advanced";
 import { Sprite, type Sheet } from "./PetPreview";
@@ -72,7 +73,7 @@ type Settings = {
   chatter: Chatter;
   hidden: boolean; asleep: boolean; idle_behavior: IdleBehavior; theme: Theme; pet: string; tray_icon: TrayIcon | null; commands: CustomCommand[];
 };
-type Notice = { id: number; title: string; detail: string; at: number; read: boolean };
+type Notice = { id: number; title: string; detail: string; reply?: string; at: number; read: boolean };
 type View = {
   pet_revision: number;
   settings: Settings;
@@ -353,7 +354,12 @@ function Inbox({ view, refresh }: { view: View; refresh: () => Promise<void> }) 
     <ul className="notice-list">
       {view.inbox.map((notice) => <li key={notice.id}>
         <span className={notice.read ? "dot read" : "dot"} aria-label={notice.read ? "Read" : "Unread"} />
-        <div><strong>{notice.title}</strong><p>{notice.detail}</p><time>{formatDate(notice.at)}</time></div>
+        <div>
+          <strong>{notice.title}</strong>
+          {notice.detail && <p>{notice.detail}</p>}
+          {notice.reply && <ReplyMarkdown text={notice.reply} />}
+          <time>{formatDate(notice.at)}</time>
+        </div>
         {!notice.read && <button className="text-button" onClick={() => void mark(notice.id)}>Mark read</button>}
       </li>)}
     </ul>

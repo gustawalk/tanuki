@@ -99,8 +99,10 @@ impl Event {
                 .is_none_or(|s| !s.is_empty() && clean(s, 256))
             && self.reply_preview.as_ref().is_none_or(|s| {
                 matches!(self.kind, Kind::TurnCompleted | Kind::TaskSucceeded)
-                    && clean(s, 960)
-                    && !s.chars().any(direction_override)
+                    && s.len() <= 960
+                    && !s
+                        .chars()
+                        .any(|c| (c.is_control() && c != '\n') || direction_override(c))
             })
     }
 }
@@ -150,16 +152,17 @@ fn direction_override(c: char) -> bool {
 }
 
 fn short_reply(reply: &str) -> Option<String> {
-    let plain = reply.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = plain
+    let normalized = reply.replace("\r\n", "\n").replace('\t', "    ");
+    let mut chars = normalized
+        .trim_matches('\n')
         .chars()
-        .filter(|c| !c.is_control() && !direction_override(*c) && !matches!(c, '*' | '`'));
+        .filter(|&c| (c == '\n' || !c.is_control()) && !direction_override(c));
     let mut preview: String = chars.by_ref().take(220).collect();
     if chars.next().is_some() {
         preview.push('…');
     }
-    let preview = preview.trim().trim_start_matches('#').trim();
-    (!preview.is_empty()).then(|| preview.to_owned())
+    let preview = preview.trim_end();
+    (!preview.trim().is_empty()).then(|| preview.to_owned())
 }
 
 #[derive(Deserialize)]
@@ -525,5 +528,23 @@ mod tests {
         assert_eq!(session.label(), "Turn completed");
         session.expire(100 + STALE_AFTER);
         assert!(session.expired);
+    }
+
+    #[test]
+    fn reply_preview_preserves_markdown_through_the_hook_packet() {
+        let event = normalize_hook(
+            "codex",
+            br##"{"hook_event_name":"Stop","session_id":"test","last_assistant_message":"# Ready\r\n\r\n- **word** and `code`\u202e"}"##,
+        )
+        .unwrap();
+        let bytes = serde_json::to_vec(&Packet::new(Message::Event(event))).unwrap();
+        let Message::Event(event) = Packet::parse(&bytes).unwrap().message else {
+            panic!("expected a completion event");
+        };
+        assert_eq!(
+            event.reply_preview.as_deref(),
+            Some("# Ready\n\n- **word** and `code`")
+        );
+        assert_eq!(short_reply(&"🦝".repeat(240)).unwrap().chars().count(), 221);
     }
 }
