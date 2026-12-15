@@ -6,7 +6,7 @@
 typedef void (*Action)(int action, int x, int y, GdkMonitor *monitor);
 typedef void (*Submit)(const char *text);
 typedef int (*Complete)(const char *prefix, char *suggestion, size_t capacity);
-enum { MOVE, SETTINGS, FLIP, GROW, SHRINK, HIDE, QUIT };
+enum { MOVE, SETTINGS, FLIP, GROW, SHRINK, HIDE, QUIT, OPEN_INBOX };
 
 static GtkWidget *surface, *menu, *fixed, *prompt, *entry, *suggestion_row;
 enum { MAX_SUGGESTIONS = 5, SUGGESTION_LENGTH = 336 };
@@ -945,10 +945,10 @@ int tanuki_overlay_init(Action callback, Submit submit, Complete complete) {
     menu = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
     gtk_style_context_add_class(gtk_widget_get_style_context(menu), "tanuki-menu");
     gtk_fixed_put(GTK_FIXED(fixed), menu, 0, 0);
-    const char *labels[] = {"Settings", "Flip sprite", "Increase size (+0.1×)", "Decrease size (−0.1×)", "Hide pet", "Quit Tanuki"};
+    const char *labels[] = {"Settings", "Flip sprite", "Increase size (+0.1×)", "Decrease size (−0.1×)", "Hide pet", "Quit Tanuki", "Inbox"};
     const char *icons[] = {"emblem-system-symbolic",
-        "object-flip-horizontal-symbolic", "zoom-in-symbolic", "zoom-out-symbolic", "view-conceal-symbolic", "application-exit-symbolic"};
-    for (int i = SETTINGS; i <= QUIT; i++) {
+        "object-flip-horizontal-symbolic", "zoom-in-symbolic", "zoom-out-symbolic", "view-conceal-symbolic", "application-exit-symbolic", "mail-unread-symbolic"};
+    for (int i = SETTINGS; i <= OPEN_INBOX; i++) {
         if (i == QUIT)
             gtk_box_pack_start(GTK_BOX(menu), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 0);
         GtkWidget *item = gtk_button_new();

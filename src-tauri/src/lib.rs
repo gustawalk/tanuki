@@ -54,6 +54,7 @@ struct AppData {
     route_revision: u64,
     overlay_supported: bool,
     orch_revision: u64,
+    orch_approvals: Vec<orch_talk::Approval>,
     issue: Option<String>,
     last_activity: Instant,
     idle_delays: Option<(Duration, Duration)>,
@@ -72,6 +73,7 @@ type Managed = Mutex<AppData>;
 struct View {
     settings: Settings,
     orchestrator: orch_talk::Settings,
+    orch_approvals: Vec<orch_talk::Approval>,
     monitors: Vec<MonitorInfo>,
     installed: Vec<String>,
     pet_name: String,
@@ -96,6 +98,7 @@ fn view(data: State<'_, Managed>, update: State<'_, updates::Managed>) -> View {
     let saved = &data.store.saved;
     View {
         orchestrator: saved.settings.orchestrator.clone().unwrap_or_default(),
+        orch_approvals: data.orch_approvals.clone(),
         settings: saved.settings.clone(),
         update: update.lock().unwrap().view(),
         monitors: data.monitors.clone(),
@@ -236,6 +239,7 @@ fn save_orchestrator(data: State<'_, Managed>, settings: orch_talk::Settings) ->
     next.settings.orchestrator = Some(settings);
     data.store.commit(next)?;
     data.orch_revision += 1;
+    data.orch_approvals.clear();
     Ok(())
 }
 
@@ -243,7 +247,31 @@ fn save_orchestrator(data: State<'_, Managed>, settings: orch_talk::Settings) ->
 async fn check_orchestrator(app: AppHandle, settings: orch_talk::Settings) -> Result<(), String> {
     let home = app.path().home_dir().ok();
     let path = orch_talk::executable(&settings, home.as_deref())?;
-    orch_talk::attention(path).await.map(|_| ())
+    orch_talk::approvals(path).await.map(|_| ())
+}
+
+#[tauri::command]
+async fn resolve_orchestrator_approval(app: AppHandle, id: String, approve: bool) -> Result<(), String> {
+    let state = app.state::<Managed>();
+    let (settings, revision) = {
+        let data = state.lock().unwrap();
+        let settings = data.store.saved.settings.orchestrator.as_ref()
+            .filter(|settings| settings.enabled)
+            .ok_or("Orchestrator Talk mode is disabled.")?;
+        if !data.orch_approvals.iter().any(|item| item.id == id) {
+            return Err("This approval is no longer displayed. Refresh the Inbox.".into());
+        }
+        (settings.clone(), data.orch_revision)
+    };
+    let home = app.path().home_dir().ok();
+    let path = orch_talk::executable(&settings, home.as_deref())?;
+    orch_talk::resolve(path, id.clone(), approve).await?;
+    let mut data = state.lock().unwrap();
+    if data.orch_revision == revision {
+        data.orch_revision += 1;
+        data.orch_approvals.retain(|item| item.id != id);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -905,7 +933,6 @@ fn run_overlay(
     let mut pending_fact = false;
     let (fact_tx, fact_rx) = std::sync::mpsc::channel::<(Instant, Result<facts::Fact, String>)>();
     let mut quick_in_flight = false;
-    let mut orch_attention = std::collections::HashSet::new();
     let mut next_orch_check = Instant::now();
     let mut orch_revision = None;
     let home = app.path().home_dir().ok();
@@ -923,7 +950,6 @@ fn run_overlay(
         if orch_revision != Some(data.orch_revision) {
             orch_revision = Some(data.orch_revision);
             overlay.set_talk_mode(enabled);
-            orch_attention.clear();
             next_orch_check = Instant::now();
         }
         if let Some(settings) = settings.filter(|settings| settings.enabled)
@@ -934,27 +960,26 @@ fn run_overlay(
                 let sender = orch_tx.clone();
                 let revision = data.orch_revision;
                 tauri::async_runtime::spawn(async move {
-                    if let Ok(ids) = orch_talk::attention(path).await {
-                        let _ = sender.send((revision, ids));
-                    }
+                    let approvals = orch_talk::approvals(path).await;
+                    let _ = sender.send((revision, approvals));
                 });
             }
         }
-        while let Ok((revision, ids)) = orch_rx.try_recv() {
+        while let Ok((revision, approvals)) = orch_rx.try_recv() {
             if revision != data.orch_revision || !enabled {
                 continue;
             }
-            if ids.difference(&orch_attention).next().is_some() {
-                let message = "The Assistant needs your approval. Open Orchestrator.";
+            let approvals = approvals.unwrap_or_default();
+            if approvals.iter().any(|item| !data.orch_approvals.iter().any(|previous| previous.id == item.id)) {
+                let message = "The Assistant needs your approval. Open Tanuki’s Inbox.";
                 overlay.attention();
-                speech.enqueue(message.into());
-                if quick_in_flight || data.store.saved.settings.hidden || !overlay.supported {
+                if data.store.saved.settings.hidden || data.store.saved.settings.asleep || !overlay.supported {
                     tauri::async_runtime::spawn(async move {
                         let _ = desktop_notification("Orchestrator".into(), message.into()).await;
                     });
                 }
             }
-            orch_attention = ids;
+            data.orch_approvals = approvals;
         }
         while let Ok(action) = overlay.actions.try_recv() {
             if matches!(action, Action::Hover)
@@ -995,6 +1020,7 @@ fn run_overlay(
                     overlay.place_drop(settings, monitor, x, y);
                 }
                 Action::Settings => open(&app, &mut data, "settings"),
+                Action::Inbox => open(&app, &mut data, "inbox"),
                 Action::Resize(direction) => {
                     let settings = &mut next
                         .get_or_insert_with(|| data.store.saved.clone())
@@ -1272,7 +1298,10 @@ fn run_overlay(
                     .clamp(1, model::BALLOON_MAX_SECONDS),
             )));
         }
-        let shown_bubble = if pet_asleep {
+        let approval_waiting = !data.orch_approvals.is_empty();
+        let shown_bubble = if approval_waiting {
+            "Approval needed · right-click the pet → Inbox"
+        } else if pet_asleep {
             ""
         } else if quick_in_flight {
             THINKING
@@ -1292,7 +1321,7 @@ fn run_overlay(
             data.pet_revision,
             signals,
             shown_bubble,
-            if quick_in_flight {
+            if quick_in_flight || approval_waiting {
                 speech::BalloonStyle::Standard
             } else {
                 balloon
@@ -1442,6 +1471,7 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
                 route_revision: 0,
                 overlay_supported: overlay.supported,
                 orch_revision: 0,
+                orch_approvals: Vec::new(),
                 issue,
                 last_activity: Instant::now(),
                 idle_delays: None,
@@ -1481,6 +1511,7 @@ pub fn start(show: bool) -> Result<(), Box<dyn std::error::Error>> {
             save_settings,
             save_orchestrator,
             check_orchestrator,
+            resolve_orchestrator_approval,
             save_chatter,
             preview_fact,
             run_command,

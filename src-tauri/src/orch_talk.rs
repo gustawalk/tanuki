@@ -1,5 +1,4 @@
 use std::{
-    collections::HashSet,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -54,9 +53,26 @@ pub async fn send(executable: PathBuf, text: String) -> Result<String, String> {
     call(executable, "send", Some(text), Duration::from_secs(185)).await
 }
 
-pub async fn attention(executable: PathBuf) -> Result<HashSet<String>, String> {
-    let output = call(executable, "attention", None, Duration::from_secs(5)).await?;
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub struct Approval {
+    pub id: String,
+    pub summary: String,
+    pub warning: Option<String>,
+    pub details: String,
+    #[serde(default)]
+    pub requires_workspace_choice: bool,
+}
+
+pub async fn approvals(executable: PathBuf) -> Result<Vec<Approval>, String> {
+    let output = call(executable, "approvals", None, Duration::from_secs(5)).await?;
     serde_json::from_str(&output).map_err(|error| error.to_string())
+}
+
+pub async fn resolve(executable: PathBuf, id: String, approve: bool) -> Result<(), String> {
+    let mode = if approve { "approve" } else { "decline" };
+    call(executable, mode, Some(id), Duration::from_secs(32))
+        .await
+        .map(|_| ())
 }
 
 async fn call(

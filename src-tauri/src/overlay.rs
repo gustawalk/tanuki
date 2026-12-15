@@ -55,6 +55,7 @@ pub enum Action {
     Hover,
     Move(usize, i32, i32),
     Settings,
+    Inbox,
     Hide,
     FlipSprite,
     Resize(i32),
@@ -199,6 +200,7 @@ extern "C" fn action(which: c_int, x: c_int, y: c_int, monitor: *mut gdk::ffi::G
         4 => Action::Resize(-1),
         5 => Action::Hide,
         6 => Action::Quit,
+        7 => Action::Inbox,
         _ => return,
     };
     queue_action(value);

@@ -73,9 +73,11 @@ type Settings = {
   hidden: boolean; asleep: boolean; idle_behavior: IdleBehavior; theme: Theme; pet: string; tray_icon: TrayIcon | null; commands: CustomCommand[];
 };
 type Notice = { id: number; title: string; detail: string; at: number; read: boolean };
+type OrchestratorApproval = { id: string; summary: string; warning: string | null; details: string; requires_workspace_choice: boolean };
 type OrchestratorSettings = { enabled: boolean; executable: string | null };
 type View = {
   orchestrator: OrchestratorSettings;
+  orch_approvals: OrchestratorApproval[];
   pet_revision: number;
   settings: Settings;
   monitors: { id: string; name: string }[];
@@ -156,7 +158,7 @@ function App() {
     return () => window.removeEventListener("keydown", escape);
   }, []);
 
-  const unread = view?.inbox.filter((notice) => !notice.read).length ?? 0;
+  const unread = (view?.inbox.filter((notice) => !notice.read).length ?? 0) + (view?.orch_approvals.length ?? 0);
   return (
     <div className="shell">
       <aside className="sidebar">
@@ -193,6 +195,8 @@ function App() {
       <main className={page === "settings" || page === "integrations" || page === "advanced" || page === "app" ? "settings-main" : undefined}>
         {(issue || view?.issue) && <p className="error" role="alert">{issue || view?.issue}</p>}
         {view ? <>
+          {page === "commands" && view.orch_approvals.length > 0 &&
+            <button type="button" onClick={() => setPage("inbox")}>Review Assistant approval{view.orch_approvals.length > 1 ? "s" : ""}</button>}
           <div hidden={page !== "commands"}><Palette view={view} refresh={refresh} /></div>
           {page === "inbox" && <Inbox view={view} refresh={refresh} />}
           {page === "integrations" && <Integrations saved={view.orchestrator} refresh={refresh} />}
@@ -395,6 +399,19 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
 
 function Inbox({ view, refresh }: { view: View; refresh: () => Promise<void> }) {
   const [error, setError] = useState("");
+  const [resolving, setResolving] = useState(false);
+  async function resolve(id: string, approve: boolean) {
+    setResolving(true);
+    setError("");
+    try {
+      await invoke("resolve_orchestrator_approval", { id, approve });
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setResolving(false);
+    }
+  }
   async function mark(id: number | null) {
     try { await invoke("mark_read", { id }); await refresh(); }
     catch (reason) { setError(String(reason)); }
@@ -405,7 +422,23 @@ function Inbox({ view, refresh }: { view: View; refresh: () => Promise<void> }) 
       {view.inbox.some((notice) => !notice.read) && <button className="text-button" onClick={() => void mark(null)}>Mark all read</button>}
     </header>
     {error && <p className="error" role="alert">{error}</p>}
-    {view.inbox.length === 0 && <p className="empty">No notifications yet.</p>}
+    {view.orch_approvals.length > 0 && <>
+      <h2>Assistant approvals</h2>
+      <ul className="notice-list">
+        {view.orch_approvals.map((item) => <li key={item.id}><div>
+          <strong>{item.summary}</strong>
+          {item.warning && <p className="error">{item.warning}</p>}
+          <details className="result"><summary>Request details</summary><pre>{item.details}</pre></details>
+          <div className="actions">
+            {item.requires_workspace_choice
+              ? <p className="muted">Open Orchestrator to choose how to move the workspace.</p>
+              : <button type="button" className="primary" disabled={resolving} onClick={() => void resolve(item.id, true)}>Approve</button>}
+            <button type="button" disabled={resolving} onClick={() => void resolve(item.id, false)}>Decline</button>
+          </div>
+        </div></li>)}
+      </ul>
+    </>}
+    {view.inbox.length === 0 && view.orch_approvals.length === 0 && <p className="empty">No notifications yet.</p>}
     <ul className="notice-list">
       {view.inbox.map((notice) => <li key={notice.id}>
         <span className={notice.read ? "dot read" : "dot"} aria-label={notice.read ? "Read" : "Unread"} />

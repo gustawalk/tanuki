@@ -103,6 +103,6 @@ To release, bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.to
 
 Open **Integrations → Orchestrator Assistant** in Tanuki. Enable Talk mode and save. Tanuki can find an installed `orch` automatically, or you can enter the full path to a binary that supports the Tanuki bridge. Use **Test connection** to check that Tanuki can reach the running Orchestrator daemon.
 
-In Talk mode, plain text in the pet input or command palette goes to the managed Assistant. Use slash commands such as `/uuid` for Tanuki actions. The pet alerts you when the Assistant requests approval, which you can review in Orchestrator. Disable Talk mode in Integrations to return to standalone commands immediately.
+In Talk mode, plain text in the pet input or command palette goes to the managed Assistant. Use slash commands such as `/uuid` for Tanuki actions. The pet alerts you when the Assistant requests approval. Open **Inbox** in Tanuki to review the request and approve or decline it. Workspace moves that require a choice open for review in Orchestrator. Disable Talk mode in Integrations to return to standalone commands immediately.
 
 Orchestrator is optional and installed separately. New Tanuki installations start in standalone mode.
