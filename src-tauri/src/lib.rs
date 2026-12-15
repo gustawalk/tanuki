@@ -253,26 +253,107 @@ async fn check_orchestrator(app: AppHandle, settings: orch_talk::Settings) -> Re
 
 #[tauri::command]
 async fn resolve_orchestrator_approval(app: AppHandle, id: String, approve: bool) -> Result<(), String> {
+    resolve_approval(&app, &id, approve, None).await
+}
+
+async fn resolve_approval(
+    app: &AppHandle,
+    id: &str,
+    approve: bool,
+    reviewed: Option<(u64, orch_talk::Approval)>,
+) -> Result<(), String> {
     let state = app.state::<Managed>();
     let (settings, revision) = {
         let data = state.lock().unwrap();
         let settings = data.store.saved.settings.orchestrator.as_ref()
             .filter(|settings| settings.enabled)
             .ok_or("Orchestrator Talk mode is disabled.")?;
-        if !data.orch_approvals.iter().any(|item| item.id == id) {
-            return Err("This approval is no longer displayed. Refresh the Inbox.".into());
+        let request = data.orch_approvals.iter().find(|item| item.id == id)
+            .ok_or("This approval is no longer pending in Tanuki.")?;
+        if reviewed.is_some_and(|(revision, item)| revision != data.orch_revision || &item != request) {
+            return Err("This approval changed. Open it again to review it.".into());
         }
+        request.validate_decision(approve)?;
         (settings.clone(), data.orch_revision)
     };
     let home = app.path().home_dir().ok();
     let path = orch_talk::executable(&settings, home.as_deref())?;
-    orch_talk::resolve(path, id.clone(), approve).await?;
+    orch_talk::resolve(path, id.to_owned(), approve).await?;
     let mut data = state.lock().unwrap();
     if data.orch_revision == revision {
         data.orch_revision += 1;
         data.orch_approvals.retain(|item| item.id != id);
     }
     Ok(())
+}
+
+fn approval_dialog(
+    app: &AppHandle,
+    revision: u64,
+    request: orch_talk::Approval,
+    sender: std::sync::mpsc::Sender<Result<(), String>>,
+    decision_pending: std::rc::Rc<std::cell::Cell<bool>>,
+) -> gtk::Dialog {
+    use gtk::prelude::*;
+
+    let dialog = gtk::Dialog::builder()
+        .title("Tanuki · Assistant approval")
+        .modal(true)
+        .default_width(460)
+        .default_height(340)
+        .build();
+    let cancel = dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button("Deny", gtk::ResponseType::Reject);
+    if !request.requires_workspace_choice {
+        dialog.add_button("Approve", gtk::ResponseType::Accept);
+    }
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    dialog.connect_delete_event(|dialog, _| {
+        dialog.hide();
+        glib::Propagation::Stop
+    });
+
+    let content = dialog.content_area();
+    content.set_border_width(12);
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).build();
+    let text = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .build();
+    let mut review = request.summary.clone();
+    if let Some(warning) = &request.warning {
+        review.push_str(&format!("\n\n{warning}"));
+    }
+    review.push_str(&format!("\n\n{}", request.details));
+    if request.requires_workspace_choice {
+        review.push_str("\n\nOpen Orchestrator to choose how to move the workspace.");
+    }
+    text.buffer().expect("review text buffer").set_text(&review);
+    scroll.add(&text);
+    content.pack_start(&scroll, true, true, 0);
+
+    let app = app.clone();
+    dialog.connect_response(move |dialog, response| {
+        dialog.hide();
+        let approve = match response {
+            gtk::ResponseType::Accept if !request.requires_workspace_choice => true,
+            gtk::ResponseType::Reject => false,
+            _ => return,
+        };
+        if decision_pending.replace(true) {
+            return;
+        }
+        let (app, request, sender) = (app.clone(), request.clone(), sender.clone());
+        tauri::async_runtime::spawn(async move {
+            let id = request.id.clone();
+            let result = resolve_approval(&app, &id, approve, Some((revision, request))).await;
+            let _ = sender.send(result);
+        });
+    });
+    dialog.show_all();
+    cancel.grab_focus();
+    dialog
 }
 
 #[tauri::command]
@@ -938,6 +1019,9 @@ fn run_overlay(
     let mut orch_revision = None;
     let home = app.path().home_dir().ok();
     let (orch_tx, orch_rx) = std::sync::mpsc::channel();
+    let (decision_tx, decision_rx) = std::sync::mpsc::channel();
+    let mut review_dialog = None::<gtk::Dialog>;
+    let approval_decision_pending = std::rc::Rc::new(std::cell::Cell::new(false));
     const THINKING: &str = "Thinking…";
     let mut yawned = false;
     let (quick_tx, quick_rx) = std::sync::mpsc::channel::<Result<String, String>>();
@@ -972,15 +1056,37 @@ fn run_overlay(
             }
             let approvals = approvals.unwrap_or_default();
             if approvals.iter().any(|item| !data.orch_approvals.iter().any(|previous| previous.id == item.id)) {
-                let message = "The Assistant needs your approval. Open Tanuki’s Inbox.";
+                let message = "The Assistant needs your approval. Click the pet’s approval balloon or open Tanuki’s Inbox.";
                 overlay.attention();
-                if data.store.saved.settings.hidden || data.store.saved.settings.asleep || !overlay.supported {
+                if data.store.saved.settings.hidden || data.store.saved.settings.asleep || data.store.saved.settings.click_through || !overlay.supported {
                     tauri::async_runtime::spawn(async move {
                         let _ = desktop_notification("Orchestrator".into(), message.into()).await;
                     });
                 }
             }
             data.orch_approvals = approvals;
+        }
+        if let Ok(result) = decision_rx.try_recv() {
+            use gtk::prelude::*;
+            approval_decision_pending.set(false);
+            if let Err(error) = result {
+                if let Some(dialog) = review_dialog.take() {
+                    dialog.close();
+                }
+                let dialog = gtk::MessageDialog::builder()
+                    .title("Tanuki · Assistant approval")
+                    .message_type(gtk::MessageType::Error)
+                    .buttons(gtk::ButtonsType::Close)
+                    .text(&error)
+                    .build();
+                dialog.connect_response(|dialog, _| dialog.hide());
+                dialog.connect_delete_event(|dialog, _| {
+                    dialog.hide();
+                    glib::Propagation::Stop
+                });
+                dialog.show_all();
+                review_dialog = Some(dialog.upcast());
+            }
         }
         while let Ok(action) = overlay.actions.try_recv() {
             if matches!(action, Action::Hover)
@@ -1021,7 +1127,23 @@ fn run_overlay(
                     overlay.place_drop(settings, monitor, x, y);
                 }
                 Action::Settings => open(&app, &mut data, "settings"),
-                Action::Inbox => open(&app, &mut data, "inbox"),
+                Action::ReviewApproval => {
+                    use gtk::prelude::*;
+                    if let Some(dialog) = review_dialog.as_ref().filter(|dialog| dialog.is_visible()) {
+                        dialog.present();
+                    } else if !approval_decision_pending.get() && let Some(request) = data.orch_approvals.first() {
+                        if let Some(dialog) = review_dialog.take() {
+                            dialog.hide();
+                        }
+                        review_dialog = Some(approval_dialog(
+                            &app,
+                            data.orch_revision,
+                            request.clone(),
+                            decision_tx.clone(),
+                            approval_decision_pending.clone(),
+                        ));
+                    }
+                }
                 Action::Resize(direction) => {
                     let settings = &mut next
                         .get_or_insert_with(|| data.store.saved.clone())
@@ -1288,7 +1410,13 @@ fn run_overlay(
         }
         let approval_waiting = !data.orch_approvals.is_empty();
         let shown_bubble = if approval_waiting {
-            "Approval needed · right-click the pet → Inbox"
+            if saved.settings.click_through {
+                "Approval needed · Open Inbox"
+            } else if approval_decision_pending.get() {
+                "Sending approval decision…"
+            } else {
+                "Approval needed · Click to review"
+            }
         } else if pet_asleep {
             ""
         } else if quick_in_flight {
@@ -1309,7 +1437,9 @@ fn run_overlay(
             data.pet_revision,
             signals,
             shown_bubble,
-            if quick_in_flight || approval_waiting {
+            if approval_waiting {
+                speech::BalloonStyle::Approval
+            } else if quick_in_flight {
                 speech::BalloonStyle::Standard
             } else {
                 balloon

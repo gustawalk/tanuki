@@ -53,7 +53,7 @@ pub async fn send(executable: PathBuf, text: String) -> Result<String, String> {
     call(executable, "send", Some(text), Duration::from_secs(185)).await
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Approval {
     pub id: String,
     pub summary: String,
@@ -61,6 +61,15 @@ pub struct Approval {
     pub details: String,
     #[serde(default)]
     pub requires_workspace_choice: bool,
+}
+
+impl Approval {
+    pub fn validate_decision(&self, approve: bool) -> Result<(), String> {
+        if approve && self.requires_workspace_choice {
+            return Err("Open Orchestrator to choose how to move the workspace.".into());
+        }
+        Ok(())
+    }
 }
 
 pub async fn approvals(executable: PathBuf) -> Result<Vec<Approval>, String> {
@@ -117,4 +126,24 @@ async fn call(
         });
     }
     String::from_utf8(output.stdout).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_choices_allow_denial_but_require_orchestrator_for_approval() {
+        let mut request = Approval {
+            id: "test".into(),
+            summary: String::new(),
+            warning: None,
+            details: String::new(),
+            requires_workspace_choice: true,
+        };
+        assert!(request.validate_decision(true).is_err());
+        assert!(request.validate_decision(false).is_ok());
+        request.requires_workspace_choice = false;
+        assert!(request.validate_decision(true).is_ok());
+    }
 }

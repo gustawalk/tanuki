@@ -6,7 +6,7 @@
 typedef void (*Action)(int action, int x, int y, GdkMonitor *monitor);
 typedef void (*Submit)(const char *text);
 typedef int (*Complete)(const char *prefix, char *suggestion, size_t capacity);
-enum { MOVE, SETTINGS, FLIP, GROW, SHRINK, HIDE, QUIT, OPEN_INBOX };
+enum { MOVE, SETTINGS, FLIP, GROW, SHRINK, HIDE, QUIT, REVIEW_APPROVAL };
 
 static GtkWidget *surface, *menu, *fixed, *prompt, *entry, *suggestion_row;
 enum { MAX_SUGGESTIONS = 5, SUGGESTION_LENGTH = 336 };
@@ -20,7 +20,7 @@ static int drag_x, drag_y, drag_size;
 static GdkPixbuf *sheet;
 static char *message;
 enum { BUBBLE_STANDARD, BUBBLE_AGENT_CONTEXT, BUBBLE_AGENT_REPLY,
-       BUBBLE_MARKDOWN_AGENT_CONTEXT, BUBBLE_MARKDOWN_AGENT_REPLY };
+       BUBBLE_MARKDOWN_AGENT_CONTEXT, BUBBLE_MARKDOWN_AGENT_REPLY, BUBBLE_APPROVAL };
 static int message_style;
 static Action action_callback;
 static Submit submit_callback;
@@ -836,7 +836,13 @@ static void begin_drag(void) {
 static gboolean press(GtkWidget *widget, GdkEventButton *event, gpointer data) {
     if (dragging) return TRUE;
     if (click_through || event->type != GDK_BUTTON_PRESS ||
-        event->window != gtk_widget_get_window(surface) || !over_pet(event->x, event->y)) return FALSE;
+        event->window != gtk_widget_get_window(surface)) return FALSE;
+    if (event->button == 1 && message_style == BUBBLE_APPROVAL &&
+        contains_point(bubble_bounds, event->x, event->y)) {
+        action_callback(REVIEW_APPROVAL, x, y, NULL);
+        return TRUE;
+    }
+    if (!over_pet(event->x, event->y)) return FALSE;
     if (event->button == 3) {
         if (gtk_widget_get_visible(menu)) close_menu();
         else open_menu(event->x);
@@ -972,10 +978,10 @@ int tanuki_overlay_init(Action callback, Submit submit, Complete complete) {
     menu = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
     gtk_style_context_add_class(gtk_widget_get_style_context(menu), "tanuki-menu");
     gtk_fixed_put(GTK_FIXED(fixed), menu, 0, 0);
-    const char *labels[] = {"Settings", "Flip sprite", "Increase size (+0.1×)", "Decrease size (−0.1×)", "Hide pet", "Quit Tanuki", "Inbox"};
+    const char *labels[] = {"Settings", "Flip sprite", "Increase size (+0.1×)", "Decrease size (−0.1×)", "Hide pet", "Quit Tanuki"};
     const char *icons[] = {"emblem-system-symbolic",
-        "object-flip-horizontal-symbolic", "zoom-in-symbolic", "zoom-out-symbolic", "view-conceal-symbolic", "application-exit-symbolic", "mail-unread-symbolic"};
-    for (int i = SETTINGS; i <= OPEN_INBOX; i++) {
+        "object-flip-horizontal-symbolic", "zoom-in-symbolic", "zoom-out-symbolic", "view-conceal-symbolic", "application-exit-symbolic"};
+    for (int i = SETTINGS; i <= QUIT; i++) {
         if (i == QUIT)
             gtk_box_pack_start(GTK_BOX(menu), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 0);
         GtkWidget *item = gtk_button_new();

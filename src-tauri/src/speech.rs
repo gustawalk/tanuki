@@ -35,6 +35,7 @@ pub enum BalloonStyle {
     AgentReply,
     MarkdownAgentContext,
     MarkdownAgentReply,
+    Approval,
 }
 
 pub struct Balloon {
