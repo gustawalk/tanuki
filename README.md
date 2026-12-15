@@ -98,3 +98,13 @@ When asking an AI for pet sprites, request a seamless infinite loop for repeatin
 To replace a custom pet, preview an archive or build a pack from PNG sheets, choose the existing pack under **Replace an installed pet**, and click **Replace pet**. Tanuki keeps the installed ID and immediately refreshes the desktop pet if it is active.
 
 To release, bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `package.json`, run `cargo update -p tanuki --manifest-path src-tauri/Cargo.toml` so `Cargo.lock` matches, then push a matching `v<version>` tag to build and publish the signed Linux AppImage and Debian package. The tag must equal the Tauri and Cargo versions. Releases include the updater manifest and signatures; the CI signs them with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repository secrets. A manually dispatched run builds the artifacts for testing. On launch, Tanuki checks for a newer release once and announces it in the **App** tab. AppImage builds update in place; Debian packages install through PolicyKit; other packages are pointed to the release page.
+
+## Orchestrator Talk mode demo
+
+Talk mode is opt-in. Start Orchestrator and its managed Assistant, then launch Tanuki with `TANUKI_ORCH_BRIDGE` set to the absolute path of the `orch` binary from the `poc/tanuki-assistant` branch.
+
+```sh
+TANUKI_ORCH_BRIDGE="$(cd ../orchestrator && pwd)/target/debug/orch" bun run tauri dev
+```
+
+Enter a message in the pet input or command palette to talk to the Assistant. Use a slash for Tanuki commands such as `/uuid`. The pet alerts you when the Assistant requests approval, which you can review in Orchestrator. Launch Tanuki without the variable for standalone command mode.
