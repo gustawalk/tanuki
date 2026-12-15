@@ -19,7 +19,8 @@ static GPtrArray *drag_windows;
 static int drag_x, drag_y, drag_size;
 static GdkPixbuf *sheet;
 static char *message;
-enum { BUBBLE_STANDARD, BUBBLE_AGENT_CONTEXT, BUBBLE_AGENT_REPLY };
+enum { BUBBLE_STANDARD, BUBBLE_AGENT_CONTEXT, BUBBLE_AGENT_REPLY,
+       BUBBLE_MARKDOWN_AGENT_CONTEXT, BUBBLE_MARKDOWN_AGENT_REPLY };
 static int message_style;
 static Action action_callback;
 static Submit submit_callback;
@@ -179,14 +180,26 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer data) {
         pango_font_description_free(font);
         pango_layout_set_width(layout, (width - 40) * PANGO_SCALE);
         pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+        if (style == BUBBLE_MARKDOWN_AGENT_CONTEXT || style == BUBBLE_MARKDOWN_AGENT_REPLY) {
+            PangoAttrList *attributes;
+            char *plain;
+            if (pango_parse_markup(text, -1, 0, &attributes, &plain, NULL, NULL)) {
+                pango_layout_set_text(layout, plain, -1);
+                pango_layout_set_attributes(layout, attributes);
+                pango_attr_list_unref(attributes);
+                g_free(plain);
+                text = pango_layout_get_text(layout);
+            }
+        }
         const char *detail = strchr(text, '\n');
         if (detail) {
-            PangoAttrList *styles = pango_attr_list_new();
+            PangoAttrList *markup_styles = pango_layout_get_attributes(layout);
+            PangoAttrList *styles = markup_styles ? pango_attr_list_copy(markup_styles) : pango_attr_list_new();
             PangoAttribute *title = pango_attr_foreground_new(65535 * bubble_accent.red,
                 65535 * bubble_accent.green, 65535 * bubble_accent.blue);
             title->end_index = detail - text;
             pango_attr_list_insert(styles, title);
-            if (style == BUBBLE_AGENT_CONTEXT) {
+            if (style == BUBBLE_AGENT_CONTEXT || style == BUBBLE_MARKDOWN_AGENT_CONTEXT) {
                 const char *reply = strchr(detail + 1, '\n');
                 guint from = detail + 1 - text;
                 guint to = reply ? (guint)(reply - text) : (guint)strlen(text);

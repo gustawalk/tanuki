@@ -5,7 +5,7 @@ use std::{
 use tanuki_command::ScheduleKind;
 use tanuki_event::Kind;
 
-use crate::model::SpeechInterval;
+use crate::{markdown, model::SpeechInterval};
 
 #[derive(Default)]
 pub struct Cadence(Option<(SpeechInterval, Instant)>);
@@ -33,11 +33,14 @@ pub enum BalloonStyle {
     Standard,
     AgentContext,
     AgentReply,
+    MarkdownAgentContext,
+    MarkdownAgentReply,
 }
 
 pub struct Balloon {
     pub text: String,
     pub style: BalloonStyle,
+    markup: Option<String>,
     /// Unpaused display time left, used while the pointer reads the balloon.
     remaining: Duration,
     /// Wall-clock time until a queued message may replace this one.
@@ -52,10 +55,15 @@ impl Balloon {
         Self {
             text,
             style: BalloonStyle::Standard,
+            markup: None,
             remaining,
             replace_after: remaining,
             updated_at: now,
         }
+    }
+
+    pub fn display_text(&self) -> &str {
+        self.markup.as_deref().unwrap_or(&self.text)
     }
 
     pub fn cap_duration(&mut self, limit: Duration) {
@@ -134,7 +142,7 @@ const LINES: [&[&str]; 9] = [
 #[derive(Default)]
 pub struct Speech {
     last: [Option<usize>; LINES.len()],
-    pending: VecDeque<(String, BalloonStyle)>,
+    pending: VecDeque<Balloon>,
 }
 
 impl Speech {
@@ -208,23 +216,34 @@ impl Speech {
     }
 
     pub fn enqueue(&mut self, text: String) {
-        self.enqueue_message(text, BalloonStyle::Standard);
+        self.enqueue_balloon(Balloon::new(text, Instant::now()));
     }
 
-    pub fn enqueue_agent(&mut self, text: String, has_context: bool) {
-        let style = if has_context {
-            BalloonStyle::AgentContext
-        } else {
-            BalloonStyle::AgentReply
+    pub fn enqueue_agent(&mut self, mut text: String, has_context: bool, reply: Option<&str>) {
+        let markup = reply.map(|reply| {
+            let escaped = gtk::glib::markup_escape_text(&text);
+            format!("{escaped}\n{}", markdown::pango_markup(reply))
+        });
+        if let Some(reply) = reply {
+            text.push('\n');
+            text.push_str(reply);
+        }
+        let mut balloon = Balloon::new(text, Instant::now());
+        balloon.style = match (markup.is_some(), has_context) {
+            (false, true) => BalloonStyle::AgentContext,
+            (false, false) => BalloonStyle::AgentReply,
+            (true, true) => BalloonStyle::MarkdownAgentContext,
+            (true, false) => BalloonStyle::MarkdownAgentReply,
         };
-        self.enqueue_message(text, style);
+        balloon.markup = markup;
+        self.enqueue_balloon(balloon);
     }
 
-    fn enqueue_message(&mut self, text: String, style: BalloonStyle) {
+    fn enqueue_balloon(&mut self, balloon: Balloon) {
         if self.pending.len() == 8 {
             self.pending.pop_front();
         }
-        self.pending.push_back((text, style));
+        self.pending.push_back(balloon);
     }
 
     pub fn has_pending(&self) -> bool {
@@ -232,11 +251,9 @@ impl Speech {
     }
 
     pub fn pop_balloon(&mut self, now: Instant) -> Option<Balloon> {
-        self.pending.pop_front().map(|(text, style)| {
-            let mut balloon = Balloon::new(text, now);
-            balloon.style = style;
-            balloon
-        })
+        let mut balloon = self.pending.pop_front()?;
+        balloon.updated_at = now;
+        Some(balloon)
     }
 }
 
@@ -306,6 +323,28 @@ mod tests {
                 Some("A delivery from Codex!\nproject")
             );
         }
+    }
+
+    #[test]
+    fn agent_balloon_formats_only_the_reply() {
+        let mut speech = Speech::default();
+        speech.enqueue_agent(
+            "Finished\n<project> **name**".into(),
+            true,
+            Some("**word**"),
+        );
+        let balloon = speech.pop_balloon(Instant::now()).unwrap();
+        assert!(matches!(balloon.style, BalloonStyle::MarkdownAgentContext));
+        assert_eq!(
+            balloon.display_text(),
+            "Finished\n&lt;project&gt; **name**\n<b>word</b>"
+        );
+
+        speech.enqueue("Reminder\n**word**".into());
+        assert_eq!(
+            speech.pop_balloon(Instant::now()).unwrap().display_text(),
+            "Reminder\n**word**"
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@ mod facts;
 mod hooks;
 mod ipc;
 mod japanese;
+mod markdown;
 mod model;
 mod overlay;
 mod orch_talk;
@@ -1155,20 +1156,10 @@ fn run_overlay(
                         );
                         let complete =
                             matches!(event.kind, Kind::TurnCompleted | Kind::TaskSucceeded);
-                        let detail = if complete && saved.settings.chatter.agent_reply_previews {
-                            event.reply_preview.as_ref().map_or_else(
-                                || project.clone(),
-                                |reply| {
-                                    if project.is_empty() {
-                                        reply.clone()
-                                    } else {
-                                        format!("{project}\n{reply}")
-                                    }
-                                },
-                            )
-                        } else {
-                            project.clone()
-                        };
+                        let reply = event
+                            .reply_preview
+                            .as_deref()
+                            .filter(|_| complete && saved.settings.chatter.agent_reply_previews);
                         let missing_codex_preview = event.source == "codex"
                             && event.kind == Kind::TurnCompleted
                             && saved.settings.chatter.agent_reply_previews
@@ -1178,7 +1169,7 @@ fn run_overlay(
                             && let Some(text) = speech.agent(
                                 event.kind,
                                 source_label(&event.source),
-                                &detail,
+                                &project,
                                 saved
                                     .settings
                                     .chatter
@@ -1189,7 +1180,7 @@ fn run_overlay(
                             )
                         {
                             if complete {
-                                speech.enqueue_agent(text, !project.is_empty());
+                                speech.enqueue_agent(text, !project.is_empty(), reply);
                             } else if Instant::now() >= quiet_until {
                                 let now = Instant::now();
                                 announcement = Some(text);
@@ -1306,7 +1297,7 @@ fn run_overlay(
         } else if quick_in_flight {
             THINKING
         } else {
-            balloon.as_ref().map_or("", |line| line.text.as_str())
+            balloon.as_ref().map_or("", speech::Balloon::display_text)
         };
         let (before, mut settings) = {
             let settings = &saved.settings;
