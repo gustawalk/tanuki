@@ -99,12 +99,10 @@ To replace a custom pet, preview an archive or build a pack from PNG sheets, cho
 
 To release, bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and `package.json`, run `cargo update -p tanuki --manifest-path src-tauri/Cargo.toml` so `Cargo.lock` matches, then push a matching `v<version>` tag to build and publish the signed Linux AppImage and Debian package. The tag must equal the Tauri and Cargo versions. Releases include the updater manifest and signatures; the CI signs them with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repository secrets. A manually dispatched run builds the artifacts for testing. On launch, Tanuki checks for a newer release once and announces it in the **App** tab. AppImage builds update in place; Debian packages install through PolicyKit; other packages are pointed to the release page.
 
-## Orchestrator Talk mode demo
+## Orchestrator integration
 
-Talk mode is opt-in. Start Orchestrator and its managed Assistant, then launch Tanuki with `TANUKI_ORCH_BRIDGE` set to the absolute path of the `orch` binary from the `poc/tanuki-assistant` branch.
+Open **Integrations → Orchestrator Assistant** in Tanuki. Enable Talk mode and save. Tanuki can find an installed `orch` automatically, or you can enter the full path to a binary that supports the Tanuki bridge. Use **Test connection** to check that Tanuki can reach the running Orchestrator daemon.
 
-```sh
-TANUKI_ORCH_BRIDGE="$(cd ../orchestrator && pwd)/target/debug/orch" bun run tauri dev
-```
+In Talk mode, plain text in the pet input or command palette goes to the managed Assistant. Use slash commands such as `/uuid` for Tanuki actions. The pet alerts you when the Assistant requests approval, which you can review in Orchestrator. Disable Talk mode in Integrations to return to standalone commands immediately.
 
-Enter a message in the pet input or command palette to talk to the Assistant. Use a slash for Tanuki commands such as `/uuid`. The pet alerts you when the Assistant requests approval, which you can review in Orchestrator. Launch Tanuki without the variable for standalone command mode.
+Orchestrator is optional and installed separately. New Tanuki installations start in standalone mode.
