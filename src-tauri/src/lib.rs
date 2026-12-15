@@ -1216,10 +1216,7 @@ fn run_overlay(
             }
         }
         let saved = next.as_ref().unwrap_or(&data.store.saved);
-        let working = saved
-            .sessions
-            .iter()
-            .any(|session| session.working() && session.last != Kind::PermissionRequested);
+        let working = saved.agents_working();
         let chatter = &saved.settings.chatter;
         let idle_behavior = saved.settings.idle_behavior;
         let idle_delays = if !working && idle_behavior.enabled {

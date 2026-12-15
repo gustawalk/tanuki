@@ -395,6 +395,12 @@ pub struct Saved {
 }
 
 impl Saved {
+    pub fn agents_working(&self) -> bool {
+        self.sessions
+            .iter()
+            .any(|session| session.working() && session.last != Kind::PermissionRequested)
+    }
+
     pub fn save_note(&mut self, text: String) -> Result<u64, String> {
         if text.len() > 4096 || self.notes.len() >= 500 {
             return Err("Notes are limited to 4 KiB each and 500 entries".into());
@@ -454,7 +460,10 @@ impl Saved {
             }
             session.apply(event, now);
             session
-        } else if matches!(event.kind, Kind::ToolCompleted | Kind::TurnInterrupted) {
+        } else if matches!(
+            event.kind,
+            Kind::ToolCompleted | Kind::TurnInterrupted | Kind::SubagentStopped
+        ) {
             return false;
         } else {
             self.sessions.push(Session::new(event, now));
@@ -681,6 +690,63 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subagent_hooks_keep_the_animation_working_until_the_last_agent_stops() {
+        use tanuki_animation::{Player, Signals};
+        use tanuki_event::{Message, Packet, normalize_hook};
+
+        let mut saved = Saved::default();
+        let pet = Pet::from_archive(DEFAULT_PET).unwrap();
+        let mut player = Player::default();
+        let sequence = [
+            ("codex", "parent", "UserPromptSubmit", None, true),
+            ("codex", "parent", "SubagentStart", Some("a"), true),
+            ("codex", "parent", "SubagentStart", Some("b"), true),
+            ("codex", "parent", "Stop", None, true),
+            ("claude", "other", "SubagentStart", Some("a"), true),
+            ("codex", "parent", "SubagentStop", Some("a"), true),
+            ("codex", "parent", "SubagentStop", Some("a"), true),
+            ("codex", "parent", "SubagentStop", Some("b"), true),
+            ("claude", "other", "SubagentStop", Some("a"), false),
+        ];
+        for (tick, (source, session, kind, agent, working)) in sequence.into_iter().enumerate() {
+            let hook = serde_json::json!({
+                "hook_event_name": kind, "session_id": session, "agent_id": agent,
+            });
+            let event = normalize_hook(source, &serde_json::to_vec(&hook).unwrap()).unwrap();
+            let packet = Packet::new(Message::Event(event));
+            let Message::Event(event) = Packet::parse(&serde_json::to_vec(&packet).unwrap())
+                .unwrap()
+                .message
+            else {
+                panic!("expected hook event");
+            };
+            assert!(saved.absorb(&event, tick as i64));
+            let state = player
+                .advance(
+                    &pet,
+                    Signals {
+                        working: saved.agents_working(),
+                        ..Signals::default()
+                    },
+                    true,
+                    1.0,
+                    std::time::Duration::from_millis(32),
+                )
+                .0;
+            assert_eq!(
+                state,
+                if working {
+                    tanuki_pet::State::Working
+                } else {
+                    tanuki_pet::State::Idle
+                },
+                "{source} {kind} {agent:?}"
+            );
+        }
+        assert_eq!(saved.inbox.len(), 1);
+    }
 
     #[test]
     fn inbox_stores_reply_separately_from_literal_context() {

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Seek, SeekFrom},
     path::PathBuf,
@@ -23,6 +23,8 @@ pub enum Kind {
     TurnCompleted,
     TurnInterrupted,
     TaskSucceeded,
+    SubagentStarted,
+    SubagentStopped,
 }
 
 impl Kind {
@@ -36,6 +38,8 @@ impl Kind {
             Self::TurnCompleted => "Turn completed",
             Self::TurnInterrupted => "Turn interrupted",
             Self::TaskSucceeded => "Task succeeded",
+            Self::SubagentStarted => "Subagent started",
+            Self::SubagentStopped => "Subagent stopped",
         }
     }
 }
@@ -74,6 +78,8 @@ pub struct Event {
     pub session_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 impl Event {
@@ -87,6 +93,13 @@ impl Event {
             && !self.session.is_empty()
             && clean(&self.session, 256)
             && self.project.as_ref().is_none_or(|s| clean(s, 1024))
+            && match self.kind {
+                Kind::SubagentStarted | Kind::SubagentStopped => self
+                    .agent_id
+                    .as_ref()
+                    .is_some_and(|id| !id.is_empty() && clean(id, 256)),
+                _ => self.agent_id.is_none(),
+            }
             && self.tool.as_ref().is_none_or(|s| clean(s, 128))
             && self.tool_id.as_ref().is_none_or(|s| clean(s, 256))
             && self
@@ -175,6 +188,7 @@ struct HookInput {
     last_assistant_message: Option<String>,
     session_title: Option<String>,
     turn_id: Option<String>,
+    agent_id: Option<String>,
     prompt: Option<String>,
 }
 
@@ -223,6 +237,8 @@ pub fn normalize_hook(source: &str, bytes: &[u8]) -> Option<Event> {
         "PostToolUse" | "PostToolUseFailure" => Kind::ToolCompleted,
         "Stop" => Kind::TurnCompleted,
         "Interrupt" if source == "codex" => Kind::TurnInterrupted,
+        "SubagentStart" => Kind::SubagentStarted,
+        "SubagentStop" => Kind::SubagentStopped,
         _ => return None,
     };
     let tool_event = kind == Kind::ToolCompleted;
@@ -254,6 +270,11 @@ pub fn normalize_hook(source: &str, bytes: &[u8]) -> Option<Event> {
         process: agent_process(source),
         session_title,
         turn_id: input.turn_id.filter(|id| !id.is_empty() && clean(id, 256)),
+        agent_id: if matches!(kind, Kind::SubagentStarted | Kind::SubagentStopped) {
+            input.agent_id
+        } else {
+            None
+        },
         reply_preview: if kind == Kind::TurnCompleted {
             input
                 .last_assistant_message
@@ -335,6 +356,8 @@ pub struct Session {
     process: Option<Process>,
     pending: BTreeSet<String>,
     working: bool,
+    #[serde(default)]
+    subagents: BTreeMap<String, Option<String>>,
 }
 
 impl Session {
@@ -352,20 +375,52 @@ impl Session {
             process: None,
             pending: BTreeSet::new(),
             working: false,
+            subagents: BTreeMap::new(),
         };
         session.apply(event, now);
         session
     }
 
     pub fn apply(&mut self, event: &Event, now: i64) {
+        match event.kind {
+            Kind::SubagentStarted => {
+                if let Some(id) = &event.agent_id {
+                    self.subagents.insert(id.clone(), event.turn_id.clone());
+                    self.expired = false;
+                    self.last = event.kind;
+                    self.updated = now;
+                    if event.process.is_some() {
+                        self.process.clone_from(&event.process);
+                    }
+                }
+                return;
+            }
+            Kind::SubagentStopped => {
+                if let Some(id) = &event.agent_id
+                    && self.subagents.get(id).is_some_and(|turn| {
+                        !matches!((turn, &event.turn_id), (Some(active), Some(stopped)) if active != stopped)
+                    })
+                {
+                    self.subagents.remove(id);
+                    self.last = event.kind;
+                    self.updated = now;
+                }
+                return;
+            }
+            Kind::SessionEnd => self.subagents.clear(),
+            Kind::TurnInterrupted => self.subagents.retain(|_, turn| {
+                matches!((turn.as_ref(), &event.turn_id), (Some(active), Some(interrupted)) if active != interrupted)
+            }),
+            _ => {}
+        }
         if event.kind == Kind::TurnInterrupted
             && (!self.working
                 || matches!((&self.active_turn, &event.turn_id), (Some(active), Some(interrupted)) if active != interrupted))
         {
             return;
         }
-        // Tool hooks can arrive after Stop. Only a new prompt starts the next turn.
-        if event.kind == Kind::ToolCompleted && (!self.working || self.expired) {
+        // Tool hooks can arrive after Stop. They never start work on their own.
+        if event.kind == Kind::ToolCompleted && (!self.working() || self.expired) {
             return;
         }
         if self.expired {
@@ -420,6 +475,7 @@ impl Session {
                     self.pending.clear();
                 }
             }
+            Kind::SubagentStarted | Kind::SubagentStopped => unreachable!(),
         }
     }
 
@@ -432,11 +488,12 @@ impl Session {
                 .is_none_or(|stat| stat.zombie || stat.started != process.started)
         });
         let stale = now.saturating_sub(self.updated) >= STALE_AFTER;
-        if dead || (stale && (self.process.is_none() || self.working)) {
+        if dead || (stale && (self.process.is_none() || self.working())) {
             self.expired = true;
             self.working = false;
             self.active_turn = None;
             self.pending.clear();
+            self.subagents.clear();
         }
     }
 
@@ -444,7 +501,7 @@ impl Session {
         !self.pending.is_empty()
     }
     pub fn working(&self) -> bool {
-        self.working
+        self.working || !self.subagents.is_empty()
     }
 
     pub fn label(&self) -> &'static str {
@@ -482,6 +539,30 @@ mod tests {
         let payload = br#"{"hook_event_name":"PermissionRequest","session_id":"check"}"#;
         assert!(normalize_hook("codex", payload).is_none());
         assert!(normalize_hook("claude", payload).is_none());
+    }
+
+    #[test]
+    fn subagent_interrupt_clears_only_the_matching_turn() {
+        let hook = |kind, turn, agent| {
+            let input = serde_json::json!({
+                "hook_event_name": kind, "session_id": "s", "turn_id": turn, "agent_id": agent,
+            });
+            normalize_hook("codex", &serde_json::to_vec(&input).unwrap()).unwrap()
+        };
+        let mut session = Session::new(&hook("SubagentStart", "one", "a"), 1);
+        session.apply(&hook("SubagentStart", "two", "b"), 2);
+        session.apply(&hook("Interrupt", "one", ""), 3);
+        session.apply(&hook("SubagentStop", "one", "b"), 4);
+        assert!(session.working());
+        session.apply(&hook("SubagentStop", "two", "b"), 5);
+        assert!(!session.working());
+        assert!(
+            normalize_hook(
+                "codex",
+                br#"{"hook_event_name":"SubagentStart","session_id":"s"}"#
+            )
+            .is_none()
+        );
     }
 
     #[test]
