@@ -14,7 +14,8 @@
     "@tauri-apps/api": "^2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "react-markdown": "10"
+    "react-markdown": "10",
+    "remark-gfm": "^4"
   },
   "devDependencies": {
     "@types/react": "^19.1.8",
