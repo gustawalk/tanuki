@@ -3,11 +3,10 @@ use chrono::{DateTime, Utc};
 use rand::{Rng, rngs::OsRng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
+use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::{
-    collections::BTreeSet,
     io::{self, Read},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -230,6 +229,17 @@ fn split(input: &str) -> (&str, &str) {
     (&input[..boundary], input[boundary..].trim_start())
 }
 
+fn command_parts(input: &str) -> Option<(&str, &str)> {
+    input.trim().strip_prefix('/').map(split)
+}
+
+pub fn recognizes(input: &str, custom: &[CustomCommand]) -> bool {
+    command_parts(input).is_some_and(|(name, _)| {
+        CATALOG.iter().any(|entry| entry.name == name)
+            || custom.iter().any(|command| command.name == name)
+    })
+}
+
 pub fn evaluate(
     input: &str,
     custom: &[CustomCommand],
@@ -239,7 +249,7 @@ pub fn evaluate(
     if input.len() > 65_536 || input.contains('\0') {
         return Err("Command input is invalid or exceeds 64 KiB".into());
     }
-    let (name, tail) = split(input.strip_prefix('/').ok_or("Start a command with /")?);
+    let (name, tail) = command_parts(input).ok_or("Start a command with /")?;
     let no_args = || {
         if tail.is_empty() {
             Ok(())
@@ -599,7 +609,9 @@ fn color(input: &str) -> Result<String, String> {
     Ok(format!("#{r:02X}{g:02X}{b:02X}\nrgb({r}, {g}, {b})"))
 }
 
+#[cfg(unix)]
 fn local_ips() -> Result<String, String> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     let mut head = std::ptr::null_mut();
     if unsafe { libc::getifaddrs(&mut head) } != 0 {
         return Err(io::Error::last_os_error().to_string());
@@ -642,7 +654,9 @@ fn local_ips() -> Result<String, String> {
 
 const MAX_OUTPUT: usize = 64 * 1024;
 
+#[cfg(unix)]
 pub fn run_custom(command: &CustomCommand, args: &[String]) -> Result<String, String> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
     validate_custom(std::slice::from_ref(command))?;
     // AppImage launchers point LD_LIBRARY_PATH at bundled libraries. Passing
     // that through makes system tools such as curl load incompatible copies
@@ -709,6 +723,7 @@ pub fn run_custom(command: &CustomCommand, args: &[String]) -> Result<String, St
     result
 }
 
+#[cfg(unix)]
 fn drain(pipe: &mut impl Read, bytes: &mut Vec<u8>, limit: usize) -> Result<(), String> {
     let mut buffer = [0; 4096];
     loop {
@@ -722,6 +737,13 @@ fn drain(pipe: &mut impl Read, bytes: &mut Vec<u8>, limit: usize) -> Result<(), 
         }
     }
 }
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::run_custom;
+#[cfg(windows)]
+use windows::local_ips;
 
 #[cfg(test)]
 mod tests {
@@ -774,6 +796,7 @@ mod tests {
         assert_eq!(sample_id(true, &mut OsRng).len(), 14);
     }
 
+    #[cfg(unix)]
     #[test]
     fn custom_preserves_arguments_and_recovers_from_timeout() {
         let mut command = CustomCommand {

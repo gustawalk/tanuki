@@ -22,19 +22,28 @@ tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dom_query = "0.30.0"
-gtk = "0.19"
-webkit2gtk = { version = "3.1", features = ["v2_34"] }
 png = "0.17"
+base64 = "0.22"
+pulldown-cmark = { version = "0.13", default-features = false }
 rand = "0.8"
 chrono = "0.4"
-tokio = { version = "1", features = ["sync", "time"] }
-fs2 = "0.4"
-libc = "0.2"
+tokio = { version = "1", features = ["sync", "time", "process", "io-util", "macros"] }
 tempfile = "3"
 tanuki-pet = { path = "crates/pet" }
 tanuki-animation = { path = "crates/animation" }
 tanuki-command = { path = "crates/command" }
 tanuki-event = { path = "crates/event" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+fs2 = "0.4"
+gtk = "0.19"
+webkit2gtk = { version = "3.1", features = ["v2_34"] }
+
+[target.'cfg(windows)'.dependencies]
+arboard = { version = "3", default-features = false }
+notify-rust = { version = "4", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 codegen-units = 1

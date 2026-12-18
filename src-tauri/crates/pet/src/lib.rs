@@ -4,7 +4,6 @@ use std::{
     collections::BTreeMap,
     collections::BTreeSet,
     io::{Cursor, Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::Path,
     sync::Arc,
 };
@@ -215,7 +214,8 @@ impl Pet {
                     })
                     .take(20)
                     .collect();
-                matches!(kind.as_str(), "idle" | "interaction" | "working").then_some((kind, lines))
+                matches!(kind.as_str(), "idle" | "interaction" | "working" | "thinking" | "completion" | "greeting" | "waiting" | "error")
+                    .then_some((kind, lines))
             })
             .filter(|(_, lines)| !lines.is_empty())
             .collect();
@@ -304,6 +304,8 @@ struct PackDraft {
     id: String,
     name: String,
     animations: Vec<DraftSheet>,
+    #[serde(default)]
+    phrases: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -350,7 +352,7 @@ pub fn build_archive(payload: &[u8]) -> Result<Vec<u8>, String> {
         id: draft.id,
         name: draft.name,
         animations: BTreeMap::new(),
-        phrases: BTreeMap::new(),
+        phrases: draft.phrases,
     };
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options =
@@ -462,10 +464,18 @@ pub fn read_archive(path: &Path) -> Result<Vec<u8>, String> {
     ) {
         return Err("Choose a .pet or .zip archive".into());
     }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    if !path.metadata().map_err(|err| err.to_string())?.is_file() {
+        return Err("Choose an ordinary archive file".into());
+    }
+    let file = options.open(path)
         .map_err(|err| err.to_string())?;
     if !file.metadata().map_err(|err| err.to_string())?.is_file() {
         return Err("Choose an ordinary archive file".into());
@@ -551,6 +561,11 @@ mod tests {
         let png = &default.animation(State::Idle).0.png;
         let draft = serde_json::json!({
             "id": "studio-pet", "name": "Studio Pet",
+            "phrases": {
+                "thinking": [" Considering it. ", "I’ll take a look.", ""],
+                "completion": [" Fresh pawprints from {agent}. ", "", "{agent} finished its turn."],
+                "greeting": ["Hello!"], "waiting": ["One moment."], "error": ["Something went wrong."],
+            },
             "animations": [{"state": "idle", "frames": 6, "frame_ms": 180, "bytes": png.len()}]
         });
         let header = serde_json::to_vec(&draft).unwrap();
@@ -559,6 +574,11 @@ mod tests {
         packet.extend_from_slice(png);
         let pet = Pet::from_archive(&build_archive(&packet).unwrap()).unwrap();
         assert_eq!(pet.id, "studio-pet");
+        assert_eq!(pet.phrases["thinking"], ["Considering it.", "I’ll take a look."]);
+        assert_eq!(pet.phrases["completion"], ["Fresh pawprints from {agent}.", "{agent} finished its turn."]);
+        assert_eq!(pet.phrases["greeting"], ["Hello!"]);
+        assert_eq!(pet.phrases["waiting"], ["One moment."]);
+        assert_eq!(pet.phrases["error"], ["Something went wrong."]);
         let idle = pet.animation(State::Idle).0;
         assert_eq!(
             (idle.width, idle.height, idle.frames, idle.frame_ms),
@@ -609,6 +629,10 @@ mod tests {
         });
         let pet = Pet::from_archive(&archive(manifest.clone(), "idle.png")).unwrap();
         assert_eq!(pet.animation(State::Attention).1, State::Idle);
+        assert!(!pet.phrases.contains_key("completion"));
+        manifest["phrases"] = serde_json::json!({"completion": ["", "  "]});
+        let pet = Pet::from_archive(&archive(manifest.clone(), "idle.png")).unwrap();
+        assert!(!pet.phrases.contains_key("completion"));
         assert!(Pet::from_archive(&archive(manifest.clone(), "../idle.png")).is_err());
         manifest["animations"]["idle"]["frame_width"] = 31.into();
         assert!(Pet::from_archive(&archive(manifest, "idle.png")).is_err());

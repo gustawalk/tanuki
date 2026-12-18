@@ -167,7 +167,9 @@ pub struct Chatter {
     #[serde(rename = "fact_seconds", skip_serializing)]
     legacy_fact_seconds: Option<u32>,
     pub topics: Vec<String>,
-    pub completion_lines: std::collections::BTreeMap<String, Vec<String>>,
+    // Preserve text entered by older versions so it can still be recovered for a pet pack.
+    #[serde(rename = "completion_lines", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    legacy_completion_lines: std::collections::BTreeMap<String, Vec<String>>,
     pub agent_updates: bool,
     pub agent_reply_previews: bool,
     pub agent_project_folder: bool,
@@ -192,7 +194,7 @@ impl Default for Chatter {
                 "Wildlife".into(),
                 "Computing history".into(),
             ],
-            completion_lines: Default::default(),
+            legacy_completion_lines: Default::default(),
             agent_updates: true,
             agent_reply_previews: true,
             agent_project_folder: true,
@@ -249,15 +251,6 @@ impl Chatter {
         if !self.fact_interval.valid() || !self.work_interval.valid() {
             return Err("Speech intervals must be at least 5 minutes. The latest time must equal or exceed the earliest.".into());
         }
-        self.completion_lines.retain(|_, lines| {
-            *lines = lines
-                .iter()
-                .map(|line| line.trim())
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned)
-                .collect();
-            !lines.is_empty()
-        });
         let mut unique = std::collections::BTreeSet::new();
         self.topics = self
             .topics
@@ -300,6 +293,8 @@ pub struct Settings {
     pub pet: String,
     pub tray_icon: Option<TrayIconStyle>,
     pub commands: Vec<CustomCommand>,
+    pub integrations: Vec<crate::integration::Manifest>,
+    pub active_integration_id: Option<String>,
 }
 
 impl Default for Settings {
@@ -320,7 +315,46 @@ impl Default for Settings {
             pet: DEFAULT_ID.into(),
             tray_icon: None,
             commands: Vec::new(),
+            integrations: Vec::new(),
+            active_integration_id: None,
         }
+    }
+}
+
+impl Settings {
+    pub fn integration(&self, id: &str) -> Option<&crate::integration::Manifest> {
+        self.integrations.iter().find(|item| item.id == id)
+    }
+
+    pub fn active_integration(&self) -> Option<&crate::integration::Manifest> {
+        self.integration(self.active_integration_id.as_deref()?)
+    }
+
+    pub fn import_integration(&mut self, manifest: crate::integration::Manifest) -> Result<(), String> {
+        manifest.validate()?;
+        if self.integration(&manifest.id).is_some() {
+            return Err("An integration with this ID is already installed.".into());
+        }
+        self.integrations.push(manifest);
+        Ok(())
+    }
+
+    pub fn set_integration_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        if self.integration(id).is_none() {
+            return Err("This integration is no longer installed.".into());
+        }
+        if enabled {
+            self.active_integration_id = Some(id.into());
+        } else if self.active_integration_id.as_deref() == Some(id) {
+            self.active_integration_id = None;
+        }
+        Ok(())
+    }
+
+    pub fn remove_integration(&mut self, id: &str) -> Result<(), String> {
+        self.set_integration_enabled(id, false)?;
+        self.integrations.retain(|item| item.id != id);
+        Ok(())
     }
 }
 
@@ -329,8 +363,9 @@ pub struct Notice {
     pub id: u64,
     pub title: String,
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
     pub at: i64,
-    pub read: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -391,6 +426,20 @@ pub struct Saved {
 }
 
 impl Saved {
+    pub fn reset_unconfirmed_activity(&mut self) {
+        for session in &mut self.sessions {
+            if session.working() || session.needs_attention() {
+                session.clear_activity();
+            }
+        }
+    }
+
+    pub fn agents_working(&self) -> bool {
+        self.sessions
+            .iter()
+            .any(|session| session.working() && session.last != Kind::PermissionRequested)
+    }
+
     pub fn save_note(&mut self, text: String) -> Result<u64, String> {
         if text.len() > 4096 || self.notes.len() >= 500 {
             return Err("Notes are limited to 4 KiB each and 500 entries".into());
@@ -419,14 +468,14 @@ impl Saved {
         Ok(())
     }
 
-    fn notice(&mut self, title: String, detail: String, at: i64) {
+    fn notice(&mut self, title: String, detail: String, reply: Option<String>, at: i64) {
         self.next_notice += 1;
         self.inbox.push(Notice {
             id: self.next_notice,
             title,
             detail,
+            reply,
             at,
-            read: false,
         });
         if self.inbox.len() > 500 {
             self.inbox.remove(0);
@@ -449,7 +498,10 @@ impl Saved {
             }
             session.apply(event, now);
             session
-        } else if matches!(event.kind, Kind::ToolCompleted | Kind::TurnInterrupted) {
+        } else if matches!(
+            event.kind,
+            Kind::ToolCompleted | Kind::TurnInterrupted | Kind::SubagentStopped
+        ) {
             return false;
         } else {
             self.sessions.push(Session::new(event, now));
@@ -466,17 +518,14 @@ impl Saved {
                 }
                 detail.push_str(tool);
             }
-            if self.settings.chatter.agent_reply_previews
-                && let Some(preview) = &event.reply_preview
-            {
-                if !detail.is_empty() {
-                    detail.push('\n');
-                }
-                detail.push_str(preview);
-            }
+            let reply = event
+                .reply_preview
+                .clone()
+                .filter(|_| self.settings.chatter.agent_reply_previews);
             self.notice(
                 format!("{} · {}", source_label(&event.source), event.kind.label()),
                 detail,
+                reply,
                 now,
             );
         }
@@ -514,7 +563,7 @@ impl Saved {
                 ScheduleKind::Timer => "Timer finished",
                 ScheduleKind::Reminder => "Reminder",
             };
-            self.notice(title.into(), deadline.label.clone(), now);
+            self.notice(title.into(), deadline.label.clone(), None, now);
             changed = true;
         }
         (changed, ready)
@@ -542,6 +591,7 @@ impl Saved {
     }
 }
 
+#[cfg(unix)]
 pub fn command_time(seconds: i64) -> String {
     // Deadlines are stored as Unix seconds. Render local time via the frontend for inbox entries.
     let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
@@ -563,6 +613,15 @@ pub fn command_time(seconds: i64) -> String {
             .to_string_lossy()
             .into_owned()
     }
+}
+
+#[cfg(windows)]
+pub fn command_time(seconds: i64) -> String {
+    use chrono::{Local, TimeZone};
+    Local.timestamp_opt(seconds, 0).single().map_or_else(
+        || seconds.to_string(),
+        |time| time.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
+    )
 }
 
 pub struct Store {
@@ -681,6 +740,107 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reopened_pet_drops_unconfirmed_work_and_accepts_new_hooks() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::load(directory.path().into()).unwrap();
+        let mut saved = store.saved.clone();
+        let prompt = tanuki_event::normalize_hook(
+            "codex",
+            br#"{"hook_event_name":"UserPromptSubmit","session_id":"test","turn_id":"before-close"}"#,
+        ).unwrap();
+        saved.absorb(&prompt, 10);
+        assert!(saved.agents_working());
+        store.commit(saved).unwrap();
+        let mut reopened = Store::load(directory.path().into()).unwrap().saved;
+        reopened.reset_unconfirmed_activity();
+        assert!(!reopened.agents_working());
+        assert!(reopened.sessions[0].expired);
+
+        let prompt = Event { turn_id: Some("after-reopen".into()), ..prompt };
+        reopened.absorb(&prompt, 20);
+        assert!(reopened.agents_working());
+    }
+
+    #[test]
+    fn subagent_hooks_keep_the_animation_working_until_the_last_agent_stops() {
+        use tanuki_animation::{Player, Signals};
+        use tanuki_event::{Message, Packet, normalize_hook};
+
+        let mut saved = Saved::default();
+        let pet = Pet::from_archive(DEFAULT_PET).unwrap();
+        let mut player = Player::default();
+        let sequence = [
+            ("codex", "parent", "UserPromptSubmit", None, true),
+            ("codex", "parent", "SubagentStart", Some("a"), true),
+            ("codex", "parent", "SubagentStart", Some("b"), true),
+            ("codex", "parent", "Stop", None, true),
+            ("claude", "other", "SubagentStart", Some("a"), true),
+            ("codex", "parent", "SubagentStop", Some("a"), true),
+            ("codex", "parent", "SubagentStop", Some("a"), true),
+            ("codex", "parent", "SubagentStop", Some("b"), true),
+            ("claude", "other", "SubagentStop", Some("a"), false),
+        ];
+        for (tick, (source, session, kind, agent, working)) in sequence.into_iter().enumerate() {
+            let hook = serde_json::json!({
+                "hook_event_name": kind, "session_id": session, "agent_id": agent,
+            });
+            let event = normalize_hook(source, &serde_json::to_vec(&hook).unwrap()).unwrap();
+            let packet = Packet::new(Message::Event(event));
+            let Message::Event(event) = Packet::parse(&serde_json::to_vec(&packet).unwrap())
+                .unwrap()
+                .message
+            else {
+                panic!("expected hook event");
+            };
+            assert!(saved.absorb(&event, tick as i64));
+            let state = player
+                .advance(
+                    &pet,
+                    Signals {
+                        working: saved.agents_working(),
+                        ..Signals::default()
+                    },
+                    true,
+                    1.0,
+                    std::time::Duration::from_millis(32),
+                )
+                .0;
+            assert_eq!(
+                state,
+                if working {
+                    tanuki_pet::State::Working
+                } else {
+                    tanuki_pet::State::Idle
+                },
+                "{source} {kind} {agent:?}"
+            );
+        }
+        assert_eq!(saved.inbox.len(), 1);
+    }
+
+    #[test]
+    fn inbox_stores_reply_separately_from_literal_context() {
+        let event = tanuki_event::normalize_hook(
+            "codex",
+            br#"{"hook_event_name":"Stop","session_id":"test","cwd":"/projects/**folder**","last_assistant_message":"**word**"}"#,
+        )
+        .unwrap();
+        let mut saved = Saved::default();
+        saved.settings.chatter.agent_session_title = false;
+        assert!(saved.absorb(&event, 100));
+        assert_eq!(saved.inbox[0].detail, "**folder**");
+        assert_eq!(saved.inbox[0].reply.as_deref(), Some("**word**"));
+
+        let legacy: Notice = serde_json::from_str(
+            r#"{"id":1,"title":"Old notice","detail":"Old detail","at":100,"read":false}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.detail, "Old detail");
+        assert!(legacy.reply.is_none());
+        assert!(serde_json::to_value(&legacy).unwrap().get("read").is_none());
+    }
+
+    #[test]
     fn old_speech_timings_below_five_minutes_use_the_new_default() {
         let mut chatter: Chatter =
             serde_json::from_str(r#"{"fact_seconds":90,"work_seconds":900}"#).unwrap();
@@ -713,6 +873,38 @@ mod tests {
             serde_json::from_str::<TrayIconStyle>(r#""paw""#).unwrap(),
             TrayIconStyle::Paw
         );
+    }
+
+    #[test]
+    fn integrations_switch_and_remove_across_restarts() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let first = crate::integration::Manifest {
+            version: 1, id: "first".into(), name: "First".into(), protocol: "assistant-v1".into(),
+            executable: root.join("first"), args: vec![],
+        };
+        let mut store = Store::load(root.into()).unwrap();
+        let mut next = store.saved.clone();
+        next.settings.import_integration(first.clone()).unwrap();
+        next.settings.set_integration_enabled("first", true).unwrap();
+        store.commit(next.clone()).unwrap();
+        assert_eq!(store.saved.settings.active_integration(), Some(&first));
+        assert!(next.settings.import_integration(first.clone()).is_err());
+        let second = crate::integration::Manifest { id: "second".into(), ..first.clone() };
+        next.settings.import_integration(second.clone()).unwrap();
+        next.settings.set_integration_enabled("second", true).unwrap();
+        next.settings.remove_integration("first").unwrap();
+        assert_eq!(next.settings.active_integration(), Some(&second));
+        store.commit(next).unwrap();
+
+        let mut store = Store::load(root.into()).unwrap();
+        assert_eq!(store.saved.settings.integrations, [second]);
+        let mut next = store.saved.clone();
+        next.settings.remove_integration("second").unwrap();
+        store.commit(next).unwrap();
+        let store = Store::load(root.into()).unwrap();
+        assert!(store.saved.settings.active_integration().is_none());
+        assert!(store.saved.settings.integrations.is_empty());
     }
 
     #[test]

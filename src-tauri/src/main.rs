@@ -1,8 +1,10 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::{
     io::{self, Read},
     process::ExitCode,
 };
-use tanuki_event::{Event, Message, normalize_hook};
+use tanuki_event::{Event, Kind, Message, normalize_hook};
 
 fn main() -> ExitCode {
     match dispatch() {
@@ -34,7 +36,12 @@ fn dispatch() -> Result<(), Box<dyn std::error::Error>> {
                 && bytes.len() <= 16 * 1024 * 1024
                 && let Some(event) = normalize_hook(source, &bytes)
             {
+                let advisory_response = *source == "codex"
+                    && matches!(event.kind, Kind::SubagentStopped | Kind::TurnCompleted);
                 let _ = tanuki_lib::send(Message::Event(event));
+                if advisory_response {
+                    println!("{{}}");
+                }
             }
         }
         ["emit", event, flags @ ..] => {
@@ -68,6 +75,7 @@ fn dispatch() -> Result<(), Box<dyn std::error::Error>> {
                 reply_preview: None,
                 session_title: None,
                 turn_id: None,
+                agent_id: None,
             };
             if !event.valid() {
                 return Err("Invalid event metadata".into());
@@ -84,6 +92,7 @@ fn dispatch() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn launch(show: bool) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         // Configure WebKit before launching GTK or starting any application threads.
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };

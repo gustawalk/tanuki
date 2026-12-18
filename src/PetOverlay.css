@@ -1,0 +1,117 @@
+html.pet-overlay-document,
+.pet-overlay-document body,
+.pet-overlay-document #root {
+  background: transparent;
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
+.windows-pet {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.windows-pet [data-pet-hit] {
+  position: absolute;
+  pointer-events: auto;
+}
+
+.windows-pet .pet-sprite {
+  border: 0;
+  outline: none;
+  background-color: transparent;
+  background-repeat: no-repeat;
+  touch-action: none;
+  cursor: grab;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.windows-pet .pet-frame {
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.windows-pet .pet-panel {
+  box-sizing: border-box;
+  background: var(--page);
+  border: 1px solid var(--border, #775b78);
+  color: var(--fg);
+  border-radius: 10px;
+  padding: 6px;
+}
+
+.windows-pet .pet-balloon {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 10px;
+}
+
+.windows-pet .pet-reply {
+  cursor: text;
+  user-select: text;
+  white-space: normal;
+}
+
+.windows-pet .pet-context {
+  display: grid;
+  gap: 2px;
+}
+
+.windows-pet .pet-context button {
+  text-align: left;
+  padding: 5px 8px;
+}
+
+.windows-pet .pet-composer textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  max-height: 180px;
+  resize: vertical;
+  background: transparent;
+  color: inherit;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border, #775b78) transparent;
+}
+
+.windows-pet .pet-review pre {
+  white-space: pre-wrap;
+  max-height: 100px;
+  overflow: auto;
+}
+
+.windows-pet .pet-attachments,
+.windows-pet .pet-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pet-review-actions button:not(.primary):enabled {
+  background: var(--raised);
+  border-color: var(--strong-border);
+}
+
+.pet-review-actions button.pet-review-next:enabled {
+  background: var(--page);
+}
+
+.pet-review-actions button:not(.primary):enabled:hover {
+  background: var(--selected);
+}
+
+.pet-review-actions button:disabled {
+  background: var(--page);
+  border-color: var(--border);
+  color: var(--muted);
+  opacity: 1;
+}

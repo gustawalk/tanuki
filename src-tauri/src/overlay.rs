@@ -1,26 +1,38 @@
 use gtk::{gdk, glib::translate::ToGlibPtr, prelude::*};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, de::DeserializeOwned};
 use std::{
     ffi::{CStr, CString, c_char, c_int},
     io::{Read, Write},
     os::unix::net::UnixStream,
     path::PathBuf,
-    sync::{Arc, Mutex, OnceLock, mpsc},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc},
     thread,
     time::{Duration, Instant},
 };
 use tanuki_animation::{Player, Signals};
 use tanuki_pet::{Pet, State};
 
-use crate::model::{Settings, Theme};
+use crate::{model::{Settings, Theme}, overlay_common::action_channel};
+pub use crate::overlay_common::{Action, ApprovalChoice, MonitorInfo, queue_action};
+
+pub fn schedule(_: tauri::AppHandle, mut tick: impl FnMut() -> bool + 'static) {
+    gtk::glib::timeout_add_local(Duration::from_millis(32), move || {
+        if tick() { gtk::glib::ControlFlow::Continue } else { gtk::glib::ControlFlow::Break }
+    });
+}
 
 unsafe extern "C" {
     fn tanuki_overlay_init(
         callback: extern "C" fn(c_int, c_int, c_int, *mut gdk::ffi::GdkMonitor),
-        submit: extern "C" fn(*const c_char),
+        submit: extern "C" fn(*const c_char, *const *const c_char, usize),
         complete: extern "C" fn(*const c_char, *mut c_char, usize) -> c_int,
     ) -> c_int;
+    fn tanuki_overlay_set_chat_status(status: *const c_char);
+    fn tanuki_overlay_set_approval(token: c_int, review: *const c_char, can_approve: c_int,
+        has_next: c_int, pending: c_int);
+    fn tanuki_overlay_set_conversation(unread: c_int);
     fn tanuki_overlay_command_finished(succeeded: c_int);
+    fn tanuki_overlay_set_talk_mode(enabled: c_int);
     fn tanuki_overlay_holding_balloon() -> c_int;
     fn tanuki_overlay_set_theme(theme: c_int);
     fn tanuki_overlay_reset_bounds();
@@ -47,25 +59,7 @@ unsafe extern "C" {
     );
 }
 
-#[derive(Debug)]
-pub enum Action {
-    Pet,
-    Wake,
-    Hover,
-    Move(usize, i32, i32),
-    Settings,
-    Hide,
-    FlipSprite,
-    Resize(i32),
-    TogglePet,
-    Command(String),
-    TestNotification,
-    UpdateAvailable(String),
-    PreviewFact(String),
-    Quit,
-}
-
-static ACTIONS: OnceLock<mpsc::Sender<Action>> = OnceLock::new();
+static TALK_MODE: AtomicBool = AtomicBool::new(false);
 static CUSTOM_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static FACT_TOPICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -84,7 +78,10 @@ extern "C" fn complete(input: *const c_char, output: *mut c_char, capacity: usiz
     let Ok(input) = unsafe { CStr::from_ptr(input) }.to_str() else {
         return 0;
     };
-    let input = input.to_lowercase();
+    if TALK_MODE.load(Ordering::Relaxed) && !input.starts_with('/') {
+        return 0;
+    }
+    let input = input.strip_prefix('/').unwrap_or(input).to_lowercase();
     let document_option = input.split_once(' ').and_then(|(name, tail)| {
         if !matches!(name, "cpf" | "cnpj" | "cep") {
             return None;
@@ -194,26 +191,27 @@ extern "C" fn action(which: c_int, x: c_int, y: c_int, monitor: *mut gdk::ffi::G
         4 => Action::Resize(-1),
         5 => Action::Hide,
         6 => Action::Quit,
+        8 | 9 | 11 => Action::ApprovalChoice {
+            token: x,
+            choice: match which {
+                8 => ApprovalChoice::Approve,
+                9 => ApprovalChoice::Deny,
+                _ => ApprovalChoice::Next,
+            },
+        },
+        12 => Action::Conversation,
         _ => return,
     };
     queue_action(value);
 }
 
-extern "C" fn submit(text: *const c_char) {
-    let text = unsafe { CStr::from_ptr(text) };
-    queue_action(Action::Command(text.to_string_lossy().into_owned()));
-}
-
-pub fn queue_action(action: Action) {
-    if let Some(sender) = ACTIONS.get() {
-        let _ = sender.send(action);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct MonitorInfo {
-    pub id: String,
-    pub name: String,
+extern "C" fn submit(text: *const c_char, images: *const *const c_char, count: usize) {
+    let text = unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned();
+    let images = if count == 0 { Vec::new() } else {
+        unsafe { std::slice::from_raw_parts(images, count) }
+            .iter().map(|image| unsafe { CStr::from_ptr(*image) }.to_string_lossy().into_owned()).collect()
+    };
+    queue_action(Action::Command(text, images));
 }
 
 struct Target {
@@ -221,7 +219,6 @@ struct Target {
     monitor: gdk::Monitor,
     width: i32,
     height: i32,
-    fullscreen: bool,
 }
 
 // The preferred canvas origin can be negative when its transparent margin
@@ -254,10 +251,6 @@ struct Output {
     height: i32,
     scale: f64,
     transform: u8,
-    #[serde(rename = "activeWorkspace")]
-    active_workspace: WorkspaceId,
-    #[serde(rename = "specialWorkspace")]
-    special_workspace: WorkspaceId,
     #[serde(default)]
     disabled: bool,
     #[serde(default)]
@@ -278,24 +271,6 @@ impl Output {
     }
 }
 
-#[derive(Clone, Deserialize)]
-struct WorkspaceId {
-    id: Option<i32>,
-}
-
-#[derive(Clone, Deserialize)]
-struct Workspace {
-    id: Option<i32>,
-    #[serde(rename = "hasfullscreen")]
-    fullscreen: bool,
-}
-
-#[derive(Clone)]
-struct Layout {
-    outputs: Vec<Output>,
-    workspaces: Vec<Workspace>,
-}
-
 fn request<T: DeserializeOwned>(path: &PathBuf, command: &[u8]) -> Option<T> {
     let mut socket = UnixStream::connect(path).ok()?;
     socket
@@ -310,7 +285,7 @@ fn request<T: DeserializeOwned>(path: &PathBuf, command: &[u8]) -> Option<T> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn watch_layout() -> Option<Arc<Mutex<Option<Layout>>>> {
+fn watch_outputs() -> Option<Arc<Mutex<Option<Vec<Output>>>>> {
     let path = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?)
         .join("hypr")
         .join(std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?)
@@ -319,14 +294,8 @@ fn watch_layout() -> Option<Arc<Mutex<Option<Layout>>>> {
     let exchange = Arc::clone(&result);
     thread::spawn(move || {
         loop {
-            if let (Some(outputs), Some(workspaces)) = (
-                request(&path, b"j/monitors"),
-                request(&path, b"j/workspaces"),
-            ) {
-                *exchange.lock().unwrap() = Some(Layout {
-                    outputs,
-                    workspaces,
-                });
+            if let Some(outputs) = request(&path, b"j/monitors") {
+                *exchange.lock().unwrap() = Some(outputs);
             }
             thread::sleep(Duration::from_millis(200));
         }
@@ -337,7 +306,7 @@ fn watch_layout() -> Option<Arc<Mutex<Option<Layout>>>> {
 pub struct Overlay {
     pub actions: mpsc::Receiver<Action>,
     pub supported: bool,
-    layout: Option<Arc<Mutex<Option<Layout>>>>,
+    outputs: Option<Arc<Mutex<Option<Vec<Output>>>>>,
     player: Player,
     sheet: Option<(u64, State, i32)>,
     last: Instant,
@@ -346,14 +315,13 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    pub fn new() -> Self {
-        let (sender, actions) = mpsc::channel();
-        let _ = ACTIONS.set(sender);
+    pub fn new(_: &tauri::AppHandle) -> Self {
+        let actions = action_channel();
         let supported = unsafe { tanuki_overlay_init(action, submit, complete) != 0 };
         Self {
             actions,
             supported,
-            layout: supported.then(watch_layout).flatten(),
+            outputs: supported.then(watch_outputs).flatten(),
             player: Player::default(),
             sheet: None,
             last: Instant::now(),
@@ -369,17 +337,17 @@ impl Overlay {
         let Some(display) = gdk::Display::default() else {
             return (Vec::new(), false);
         };
-        let layout = self
-            .layout
+        let outputs = self
+            .outputs
             .as_ref()
-            .and_then(|layout| layout.lock().unwrap().clone());
-        if self.layout.is_some() && layout.is_none() {
+            .and_then(|outputs| outputs.lock().unwrap().clone());
+        if self.outputs.is_some() && outputs.is_none() {
             return (Vec::new(), false);
         }
         let mut monitors: Vec<_> = (0..display.n_monitors())
             .filter_map(|index| display.monitor(index))
             .collect();
-        let Some(layout) = layout else {
+        let Some(mut outputs) = outputs else {
             return (
                 monitors
                     .into_iter()
@@ -397,14 +365,12 @@ impl Overlay {
                             monitor,
                             width: rect.width(),
                             height: rect.height(),
-                            fullscreen: false,
                         }
                     })
                     .collect(),
                 true,
             );
         };
-        let mut outputs = layout.outputs;
         outputs.sort_by_key(|output| !output.focused);
         let targets = outputs
             .into_iter()
@@ -428,12 +394,6 @@ impl Overlay {
                         let (index, _) = candidates.next()?;
                         candidates.next().is_none().then_some(index)
                     })?;
-                let fullscreen = layout.workspaces.iter().any(|workspace| {
-                    workspace.fullscreen
-                        && workspace.id.is_some()
-                        && (workspace.id == output.active_workspace.id
-                            || workspace.id == output.special_workspace.id)
-                });
                 Some(Target {
                     info: MonitorInfo {
                         id: output.name.clone(),
@@ -446,7 +406,6 @@ impl Overlay {
                     monitor: monitors.remove(index),
                     width,
                     height,
-                    fullscreen,
                 })
             })
             .collect();
@@ -479,6 +438,37 @@ impl Overlay {
 
     pub fn holding_balloon(&self) -> bool {
         self.was_visible && unsafe { tanuki_overlay_holding_balloon() != 0 }
+    }
+
+    pub fn set_talk_mode(&self, enabled: bool) {
+        TALK_MODE.store(enabled, Ordering::Relaxed);
+        if self.supported {
+            unsafe { tanuki_overlay_set_talk_mode(enabled.into()) };
+        }
+    }
+
+    pub fn chat_status(&self, status: &str) {
+        if self.supported {
+            let status = CString::new(status.replace('\0', "�")).unwrap();
+            unsafe { tanuki_overlay_set_chat_status(status.as_ptr()) };
+        }
+    }
+
+    pub fn conversation_unread(&self, count: usize) {
+        if self.supported {
+            unsafe { tanuki_overlay_set_conversation(count as c_int) };
+        }
+    }
+
+    pub fn approval(&self, token: i32, review: &str, can_approve: bool,
+                    has_next: bool, pending: bool) {
+        if self.supported {
+            let review = CString::new(review.replace('\0', "�")).unwrap();
+            unsafe {
+                tanuki_overlay_set_approval(token, review.as_ptr(), can_approve.into(),
+                    has_next.into(), pending.into())
+            };
+        }
     }
 
     pub fn command_finished(&self, succeeded: bool) {
@@ -544,7 +534,7 @@ impl Overlay {
         settings.monitor.clone_from(&target.info.id);
         settings.x = x;
         settings.y = y;
-        let visible = !settings.hidden && !target.fullscreen;
+        let visible = !settings.hidden;
         let (state, frame) = self.player.advance(
             pet,
             signals,
