@@ -167,7 +167,9 @@ pub struct Chatter {
     #[serde(rename = "fact_seconds", skip_serializing)]
     legacy_fact_seconds: Option<u32>,
     pub topics: Vec<String>,
-    pub completion_lines: std::collections::BTreeMap<String, Vec<String>>,
+    // Preserve text entered by older versions so it can still be recovered for a pet pack.
+    #[serde(rename = "completion_lines", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    legacy_completion_lines: std::collections::BTreeMap<String, Vec<String>>,
     pub agent_updates: bool,
     pub agent_reply_previews: bool,
     pub agent_project_folder: bool,
@@ -192,7 +194,7 @@ impl Default for Chatter {
                 "Wildlife".into(),
                 "Computing history".into(),
             ],
-            completion_lines: Default::default(),
+            legacy_completion_lines: Default::default(),
             agent_updates: true,
             agent_reply_previews: true,
             agent_project_folder: true,
@@ -249,15 +251,6 @@ impl Chatter {
         if !self.fact_interval.valid() || !self.work_interval.valid() {
             return Err("Speech intervals must be at least 5 minutes. The latest time must equal or exceed the earliest.".into());
         }
-        self.completion_lines.retain(|_, lines| {
-            *lines = lines
-                .iter()
-                .map(|line| line.trim())
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned)
-                .collect();
-            !lines.is_empty()
-        });
         let mut unique = std::collections::BTreeSet::new();
         self.topics = self
             .topics
@@ -300,7 +293,8 @@ pub struct Settings {
     pub pet: String,
     pub tray_icon: Option<TrayIconStyle>,
     pub commands: Vec<CustomCommand>,
-    pub orchestrator: Option<crate::orch_talk::Settings>,
+    pub integrations: Vec<crate::integration::Manifest>,
+    pub active_integration_id: Option<String>,
 }
 
 impl Default for Settings {
@@ -321,8 +315,46 @@ impl Default for Settings {
             pet: DEFAULT_ID.into(),
             tray_icon: None,
             commands: Vec::new(),
-            orchestrator: None,
+            integrations: Vec::new(),
+            active_integration_id: None,
         }
+    }
+}
+
+impl Settings {
+    pub fn integration(&self, id: &str) -> Option<&crate::integration::Manifest> {
+        self.integrations.iter().find(|item| item.id == id)
+    }
+
+    pub fn active_integration(&self) -> Option<&crate::integration::Manifest> {
+        self.integration(self.active_integration_id.as_deref()?)
+    }
+
+    pub fn import_integration(&mut self, manifest: crate::integration::Manifest) -> Result<(), String> {
+        manifest.validate()?;
+        if self.integration(&manifest.id).is_some() {
+            return Err("An integration with this ID is already installed.".into());
+        }
+        self.integrations.push(manifest);
+        Ok(())
+    }
+
+    pub fn set_integration_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        if self.integration(id).is_none() {
+            return Err("This integration is no longer installed.".into());
+        }
+        if enabled {
+            self.active_integration_id = Some(id.into());
+        } else if self.active_integration_id.as_deref() == Some(id) {
+            self.active_integration_id = None;
+        }
+        Ok(())
+    }
+
+    pub fn remove_integration(&mut self, id: &str) -> Result<(), String> {
+        self.set_integration_enabled(id, false)?;
+        self.integrations.retain(|item| item.id != id);
+        Ok(())
     }
 }
 
@@ -334,7 +366,6 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
     pub at: i64,
-    pub read: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -395,6 +426,14 @@ pub struct Saved {
 }
 
 impl Saved {
+    pub fn reset_unconfirmed_activity(&mut self) {
+        for session in &mut self.sessions {
+            if session.working() || session.needs_attention() {
+                session.clear_activity();
+            }
+        }
+    }
+
     pub fn agents_working(&self) -> bool {
         self.sessions
             .iter()
@@ -437,7 +476,6 @@ impl Saved {
             detail,
             reply,
             at,
-            read: false,
         });
         if self.inbox.len() > 500 {
             self.inbox.remove(0);
@@ -553,6 +591,7 @@ impl Saved {
     }
 }
 
+#[cfg(unix)]
 pub fn command_time(seconds: i64) -> String {
     // Deadlines are stored as Unix seconds. Render local time via the frontend for inbox entries.
     let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
@@ -574,6 +613,15 @@ pub fn command_time(seconds: i64) -> String {
             .to_string_lossy()
             .into_owned()
     }
+}
+
+#[cfg(windows)]
+pub fn command_time(seconds: i64) -> String {
+    use chrono::{Local, TimeZone};
+    Local.timestamp_opt(seconds, 0).single().map_or_else(
+        || seconds.to_string(),
+        |time| time.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
+    )
 }
 
 pub struct Store {
@@ -692,6 +740,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reopened_pet_drops_unconfirmed_work_and_accepts_new_hooks() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::load(directory.path().into()).unwrap();
+        let mut saved = store.saved.clone();
+        let prompt = tanuki_event::normalize_hook(
+            "codex",
+            br#"{"hook_event_name":"UserPromptSubmit","session_id":"test","turn_id":"before-close"}"#,
+        ).unwrap();
+        saved.absorb(&prompt, 10);
+        assert!(saved.agents_working());
+        store.commit(saved).unwrap();
+        let mut reopened = Store::load(directory.path().into()).unwrap().saved;
+        reopened.reset_unconfirmed_activity();
+        assert!(!reopened.agents_working());
+        assert!(reopened.sessions[0].expired);
+
+        let prompt = Event { turn_id: Some("after-reopen".into()), ..prompt };
+        reopened.absorb(&prompt, 20);
+        assert!(reopened.agents_working());
+    }
+
+    #[test]
     fn subagent_hooks_keep_the_animation_working_until_the_last_agent_stops() {
         use tanuki_animation::{Player, Signals};
         use tanuki_event::{Message, Packet, normalize_hook};
@@ -767,6 +837,7 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.detail, "Old detail");
         assert!(legacy.reply.is_none());
+        assert!(serde_json::to_value(&legacy).unwrap().get("read").is_none());
     }
 
     #[test]
@@ -805,24 +876,35 @@ mod tests {
     }
 
     #[test]
-    fn orchestrator_preferences_survive_reload_and_support_legacy_state() {
+    fn integrations_switch_and_remove_across_restarts() {
         let directory = tempfile::tempdir().unwrap();
-        let mut store = Store::load(directory.path().into()).unwrap();
-        assert!(store.saved.settings.orchestrator.is_none());
+        let root = directory.path();
+        let first = crate::integration::Manifest {
+            version: 1, id: "first".into(), name: "First".into(), protocol: "assistant-v1".into(),
+            executable: root.join("first"), args: vec![],
+        };
+        let mut store = Store::load(root.into()).unwrap();
+        let mut next = store.saved.clone();
+        next.settings.import_integration(first.clone()).unwrap();
+        next.settings.set_integration_enabled("first", true).unwrap();
+        store.commit(next.clone()).unwrap();
+        assert_eq!(store.saved.settings.active_integration(), Some(&first));
+        assert!(next.settings.import_integration(first.clone()).is_err());
+        let second = crate::integration::Manifest { id: "second".into(), ..first.clone() };
+        next.settings.import_integration(second.clone()).unwrap();
+        next.settings.set_integration_enabled("second", true).unwrap();
+        next.settings.remove_integration("first").unwrap();
+        assert_eq!(next.settings.active_integration(), Some(&second));
+        store.commit(next).unwrap();
 
-        let executable = directory.path().join("orch");
-        for enabled in [true, false] {
-            let mut next = store.saved.clone();
-            next.settings.orchestrator = Some(crate::orch_talk::Settings {
-                enabled,
-                executable: Some(executable.clone()),
-            });
-            store.commit(next).unwrap();
-            store = Store::load(directory.path().into()).unwrap();
-            let settings = store.saved.settings.orchestrator.as_ref().unwrap();
-            assert_eq!(settings.enabled, enabled);
-            assert_eq!(settings.executable.as_ref(), Some(&executable));
-        }
+        let mut store = Store::load(root.into()).unwrap();
+        assert_eq!(store.saved.settings.integrations, [second]);
+        let mut next = store.saved.clone();
+        next.settings.remove_integration("second").unwrap();
+        store.commit(next).unwrap();
+        let store = Store::load(root.into()).unwrap();
+        assert!(store.saved.settings.active_integration().is_none());
+        assert!(store.saved.settings.integrations.is_empty());
     }
 
     #[test]

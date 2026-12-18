@@ -489,12 +489,17 @@ impl Session {
         });
         let stale = now.saturating_sub(self.updated) >= STALE_AFTER;
         if dead || (stale && (self.process.is_none() || self.working())) {
-            self.expired = true;
-            self.working = false;
-            self.active_turn = None;
-            self.pending.clear();
-            self.subagents.clear();
+            self.clear_activity();
         }
+    }
+
+    /// Hook activity is transient because events can be missed while the receiver is offline.
+    pub fn clear_activity(&mut self) {
+        self.expired = true;
+        self.working = false;
+        self.active_turn = None;
+        self.pending.clear();
+        self.subagents.clear();
     }
 
     pub fn needs_attention(&self) -> bool {

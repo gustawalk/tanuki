@@ -69,6 +69,7 @@ impl Updates {
 }
 
 fn deb_download(update: &Update) -> Option<&str> {
+    if !cfg!(target_os = "linux") { return None; }
     let url = update.raw_json.get("downloads")?.get("deb")?.as_str()?;
     let file = url.strip_prefix(&format!("{RELEASES}/download/v{}/", update.version))?;
     (file.ends_with(".deb")
@@ -78,6 +79,18 @@ fn deb_download(update: &Update) -> Option<&str> {
     .then_some(url)
 }
 
+#[cfg(windows)]
+fn open_download(url: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let url: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+    let result = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), std::ptr::null(), url.as_ptr(), std::ptr::null(),
+            std::ptr::null(), SW_SHOWNORMAL)
+    };
+    if result as usize > 32 { Ok(()) } else { Err("Could not open the release page.".into()) }
+}
+
+#[cfg(target_os = "linux")]
 fn open_download(url: &str) -> Result<(), String> {
     std::process::Command::new("xdg-open")
         .arg(url)
@@ -271,22 +284,22 @@ pub async fn download_app_update(app: AppHandle) -> Result<(), String> {
             return Err("Check for an available update first.".into());
         }
         let update = updates.available.clone().ok_or("No update is available.")?;
-        let appimage = updates.view.appimage;
-        if !appimage && !updates.view.direct_deb {
+        let signed_installer = updates.view.appimage || cfg!(windows);
+        if !signed_installer && !updates.view.direct_deb {
             let release = format!("{RELEASES}/tag/v{}", update.version);
             open_download(&release)?;
             updates.view.status = Status::DownloadOpened;
             return Ok(());
         }
-        if appimage && update.download_url.scheme() != "https" {
+        if signed_installer && update.download_url.scheme() != "https" {
             return Err("The update download must use HTTPS.".into());
         }
         updates.view.status = Status::Downloading;
-        updates.view.progress = appimage.then_some(0);
+        updates.view.progress = signed_installer.then_some(0);
         updates.view.error = None;
         update
     };
-    if !state.lock().unwrap().view.appimage {
+    if cfg!(target_os = "linux") && !state.lock().unwrap().view.appimage {
         let url = deb_download(&update)
             .ok_or("The update does not include a Debian package.")?
             .to_owned();

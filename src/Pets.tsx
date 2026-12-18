@@ -17,6 +17,14 @@ type Candidate = { id: string; name: string };
 type DraftSheet = { file?: File; frames: number; frame_ms: number };
 const sheetDefaults = { frames: 6, frame_ms: 180 };
 
+function parsePhrases(value: string, category: string) {
+  const lines = value.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (lines.length > 20 || lines.some((line) => Array.from(line).length > 120 || /[\x00-\x1f\x7f-\x9f]/.test(line))) {
+    throw new Error(`Enter up to 20 ${category} phrases of at most 120 characters each.`);
+  }
+  return lines;
+}
+
 function slug(name: string) {
   const id = name.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -34,6 +42,9 @@ export function PetsPage({ installed, activeId, refresh }: {
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [name, setName] = useState("");
+  const [thinkingPhrases, setThinkingPhrases] = useState("");
+  const [completionPhrases, setCompletionPhrases] = useState("");
+  const [chatPhrases, setChatPhrases] = useState({ waiting: "", error: "" });
   const [customId, setCustomId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Partial<Record<Animation, DraftSheet>>>({});
   const [busy, setBusy] = useState(false);
@@ -137,8 +148,15 @@ export function PetsPage({ installed, activeId, refresh }: {
       });
       if (!draft.idle?.file) throw new Error("Attach an idle PNG.");
       if (files.some(({ file }) => file.size > sheetLimit)) throw new Error("Each PNG must be at most 16 MiB.");
+      const thinking = parsePhrases(thinkingPhrases, "thinking");
+      const completion = parsePhrases(completionPhrases, "completion");
       const metadata = new TextEncoder().encode(JSON.stringify({
         id: packId, name: name.trim(),
+        phrases: {
+          thinking, completion,
+          waiting: parsePhrases(chatPhrases.waiting, "waiting"),
+          error: parsePhrases(chatPhrases.error, "error"),
+        },
         animations: files.map(({ state, file, frames, frame_ms }) => ({ state, frames, frame_ms, bytes: file.size })),
       }));
       const size = files.reduce((sum, { file }) => sum + file.size, 4 + metadata.length);
@@ -297,6 +315,28 @@ export function PetsPage({ installed, activeId, refresh }: {
           <label>Pack ID<input required maxLength={48} pattern="[a-z][a-z0-9\-]*" value={packId}
             onChange={(event) => setCustomId(event.target.value)} placeholder="river-tanuki" /></label>
         </div>
+        <label>Talk mode thinking phrases
+          <textarea rows={3} value={thinkingPhrases} placeholder={"Thinking…\nLet me look at that."}
+            onChange={(event) => setThinkingPhrases(event.currentTarget.value)} />
+        </label>
+        <p className="muted">One phrase per line. Leave blank to use “Thinking…”.</p>
+        <label>Agent completion phrases
+          <textarea rows={3} value={completionPhrases} onChange={(event) => setCompletionPhrases(event.currentTarget.value)} />
+        </label>
+        <p className="muted">One phrase per line. Use {"{agent}"} for the agent’s name.</p>
+        {(["waiting", "error"] as const).map((category) => {
+          const lines = chatPhrases[category].split("\n").map((line) => line.trim()).filter(Boolean);
+          return <div key={category}>
+            <label>{category[0].toUpperCase() + category.slice(1)} phrases
+              <textarea rows={2} value={chatPhrases[category]}
+                onChange={(event) => setChatPhrases({ ...chatPhrases, [category]: event.currentTarget.value })} />
+            </label>
+            {lines.length > 0 && <div className="pet-phrase-preview" aria-label={`${category} phrase previews`}>
+              {lines.map((line, index) => <p key={index}>{line}</p>)}
+            </div>}
+          </div>;
+        })}
+        <p className="muted">One phrase per line. Empty fields use the existing behavior.</p>
         {animationFields("idle")}
         <details className="pet-optional"><summary>Optional animations</summary>
           {animations.slice(1).map(animationFields)}

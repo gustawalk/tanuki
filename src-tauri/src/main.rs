@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::{
     io::{self, Read},
     process::ExitCode,
@@ -90,6 +92,7 @@ fn dispatch() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn launch(show: bool) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         // Configure WebKit before launching GTK or starting any application threads.
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };

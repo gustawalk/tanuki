@@ -1,8 +1,9 @@
-fn main() {
+fn build_linux_overlay() {
     let layer_shell = pkg_config::Config::new()
         .atleast_version("0.6")
         .probe("gtk-layer-shell-0")
         .expect("GTK Layer Shell 0.6+");
+    pkg_config::probe_library("x11").expect("X11 development libraries");
     let mut build = cc::Build::new();
     build.file("src/overlay.c").warnings(false);
     let version: Vec<_> = layer_shell
@@ -19,5 +20,11 @@ fn main() {
     build.compile("tanuki_overlay");
     println!("cargo:rerun-if-changed=src/overlay.c");
     println!("cargo:rerun-if-changed=src/sprite_bounds.h");
-    tauri_build::build()
+}
+
+fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        build_linux_overlay();
+    }
+    tauri_build::build();
 }

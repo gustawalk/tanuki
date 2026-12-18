@@ -1,0 +1,36 @@
+.notice-reply { margin: 4px 0; font-size: 12px; }
+.notice-reply :is(h1, h2, h3, h4, h5, h6) { margin: 6px 0 4px; font-size: 13px; }
+.notice-reply :is(p, ul, ol, pre, blockquote) { margin: 4px 0; }
+.notice-reply p { color: inherit; }
+.notice-reply :is(ul, ol) { padding-inline-start: 20px; }
+.notice-reply pre { overflow: auto; }
+.notice-reply blockquote { padding-inline-start: 8px; border-inline-start: 2px solid var(--border); }
+
+.notice-reply :is(pre, .reply-table) {
+  max-inline-size: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.notice-reply pre { padding: 8px 10px; }
+.notice-reply pre code { white-space: pre; }
+.notice-reply .reply-table {
+  margin-block: 8px;
+  overflow-x: auto;
+}
+.notice-reply .reply-table:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.notice-reply table { inline-size: 100%; border-collapse: collapse; line-height: 1.45; }
+.notice-reply :is(th, td) {
+  min-inline-size: 7.5rem;
+  padding: 6px 8px;
+  border-inline-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--border);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.notice-reply :is(th, td):last-child { border-inline-end: 0; }
+.notice-reply tbody tr:last-child td { border-block-end: 0; }
+.notice-reply th { background: var(--raised); text-align: start; }
+.notice-reply tbody tr:nth-child(even) { background: var(--page); }
+.notice-reply .contains-task-list { list-style: none; }
+.notice-reply .task-list-item input { margin-inline-end: 5px; accent-color: var(--accent); }

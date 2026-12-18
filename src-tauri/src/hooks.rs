@@ -1,7 +1,6 @@
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -10,8 +9,7 @@ static CONFIG_WRITE: Mutex<()> = Mutex::new(());
 
 fn config_path(agent: &str) -> Result<(PathBuf, &'static str), String> {
     let home = || {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
+        std::env::home_dir()
             .ok_or("Home directory is unavailable.")
     };
     Ok(match agent {
@@ -54,10 +52,22 @@ fn hook_command(agent: &str) -> Result<String, String> {
         None => std::env::current_exe().map_err(|error| error.to_string())?,
     };
     let metadata = fs::metadata(&executable).map_err(|error| error.to_string())?;
-    if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+    #[cfg(unix)]
+    let executable_bit = {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(windows)]
+    let executable_bit = executable.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if !metadata.is_file() || !executable_bit {
         return Err("The Tanuki hook executable is unavailable.".into());
     }
     let executable = executable.to_str().ok_or("The Tanuki path is not UTF-8.")?;
+    #[cfg(windows)]
+    {
+        Ok(format!("& '{}' hook {agent}", executable.replace('\'', "''")))
+    }
+    #[cfg(unix)]
     Ok(format!(
         "'{}' hook {agent}",
         executable.replace('\'', "'\"'\"'")
@@ -135,6 +145,9 @@ pub fn install_agent_hooks(agent: String) -> Result<String, String> {
             .ok_or_else(|| format!("Expected a hook list for {event}."))?;
         let mut definition = definitions[0].clone();
         definition["hooks"][0]["command"] = json!(command);
+        if cfg!(windows) && agent == "claude" {
+            definition["hooks"][0]["shell"] = json!("powershell");
+        }
         let legacy = format!("tanuki hook {agent}");
         if !existing.iter().any(|group| configured(group, &command)) {
             if let Some(item) = existing
@@ -149,6 +162,9 @@ pub fn install_agent_hooks(agent: String) -> Result<String, String> {
                 })
             {
                 item["command"] = json!(command);
+                if cfg!(windows) && agent == "claude" {
+                    item["shell"] = json!("powershell");
+                }
             } else {
                 existing.push(definition);
             }

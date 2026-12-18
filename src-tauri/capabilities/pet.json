@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pet",
+  "description": "Windows desktop pet event listeners",
+  "platforms": ["windows"],
+  "windows": ["pet"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

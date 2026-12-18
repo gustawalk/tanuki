@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { FormEvent, KeyboardEvent, Suspense, lazy, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { FormEvent, KeyboardEvent, Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 import tanukiTray from "../src-tauri/assets/tray/tanuki.png?inline";
 import catTray from "../src-tauri/assets/tray/cat.png?inline";
 import moonTray from "../src-tauri/assets/tray/moon.png?inline";
@@ -31,7 +32,7 @@ const AppInfo = lazy(() => import("./AppInfo").then((m) => ({ default: m.AppInfo
 const PetsPage = lazy(() => import("./Pets").then((m) => ({ default: m.PetsPage })));
 const AdvancedPage = lazy(() => import("./Advanced").then((m) => ({ default: m.AdvancedPage })));
 
-type Page = "commands" | "inbox" | "pets" | "settings" | "integrations" | "advanced" | "app";
+type Page = "conversation" | "commands" | "inbox" | "pets" | "settings" | "integrations" | "advanced" | "app";
 type Entry = { name: string; usage: string; description: string };
 type CustomCommand = { name: string; executable: string; args: string[]; timeout_ms: number; auto_copy: boolean };
 const defaultPetSize = 128;
@@ -67,23 +68,33 @@ const themes: { value: Theme; label: string }[] = [
   { value: "dusk", label: "Dusk" }, { value: "paper", label: "Paper" },
 ];
 const settingsSections = ["Appearance", "Pet", "Notifications", "Custom commands"] as const;
-type CommandResult = { text: string; clipboard: string | null; copied: boolean };
+type CommandResult = { text: string; clipboard: string | null; copied: boolean; assistant_reply: boolean; submission_uncertain: boolean };
 type Settings = {
+  integrations: IntegrationManifest[];
   monitor: string; x: number; y: number; size: number; speed: number; click_through: boolean; flip_sprite: boolean;
   chatter: Chatter;
   hidden: boolean; asleep: boolean; idle_behavior: IdleBehavior; theme: Theme; pet: string; tray_icon: TrayIcon | null; commands: CustomCommand[];
 };
-type Notice = { id: number; title: string; detail: string; reply?: string; at: number; read: boolean };
-type OrchestratorApproval = { id: string; summary: string; warning: string | null; details: string; requires_workspace_choice: boolean };
-type OrchestratorSettings = { enabled: boolean; executable: string | null };
+type Notice = { id: number; title: string; detail: string; reply?: string; at: number };
+type IntegrationApproval = { id: string; summary: string; warning: string | null; details: string; workspace: string | null; requires_workspace_choice: boolean };
+type IntegrationManifest = { version: number; id: string; name: string; protocol: string; executable: string; args: string[] };
+type ChatMessage = {
+  id: number;
+  text: string;
+  delivery: "queued" | "editing" | "sending" | "sent" | "remote_queued" | "unconfirmed" | "failed" | "cancelled";
+  detail: string | null;
+  attachments: number;
+};
 type View = {
-  orchestrator: OrchestratorSettings;
-  orch_approvals: OrchestratorApproval[];
+  active_integration: IntegrationManifest | null;
+  integration_approvals: IntegrationApproval[];
+  integration_replies: [number, string][];
+  conversation_messages: ChatMessage[];
+  read_replies: number[];
   pet_revision: number;
   settings: Settings;
   monitors: { id: string; name: string }[];
   installed: string[];
-  pet_name: string;
   inbox: Notice[];
   deadlines: { kind: "timer" | "reminder"; at: number; label: string }[];
   route: Page;
@@ -105,13 +116,24 @@ function App() {
   const [issue, setIssue] = useState("");
   const [logo, setLogo] = useState<Sheet | null>(null);
   const seenRoute = useRef(-1);
+  const lastView = useRef(0);
+  const readOrdinal = useRef(0);
   const activePet = view?.settings.pet;
-  const savedTheme = view?.settings.theme ?? "forest";
-  useEffect(() => {
-    document.documentElement.dataset.theme = savedTheme;
+  const savedTheme = view?.settings.theme;
+  useLayoutEffect(() => {
+    if (savedTheme) document.documentElement.dataset.theme = savedTheme;
   }, [savedTheme]);
 
-  function acceptView(next: View) {
+  const routeRevision = view?.route_revision;
+  useEffect(() => {
+    if (routeRevision !== undefined || issue) {
+      void invoke("palette_ready", { routeRevision }).catch((error) => setIssue(String(error)));
+    }
+  }, [routeRevision, issue]);
+
+  function acceptView(next: View, ordinal: number) {
+    if (ordinal < lastView.current) return;
+    lastView.current = ordinal;
     setView(next);
     if (seenRoute.current !== next.route_revision) {
       seenRoute.current = next.route_revision;
@@ -123,20 +145,33 @@ function App() {
   }
 
   async function refresh() {
-    acceptView(await invoke<View>("view"));
+    const ordinal = ++readOrdinal.current;
+    acceptView(await invoke<View>("view"), ordinal);
   }
 
   useEffect(() => {
     let active = true;
+    let timer: number;
     const read = async () => {
+      const ordinal = ++readOrdinal.current;
       try {
         const next = await invoke<View>("view");
-        if (active) { acceptView(next); setIssue(""); }
+        if (active) { acceptView(next, ordinal); setIssue(""); }
       } catch (error) { if (active) setIssue(String(error)); }
     };
-    void read();
-    const timer = window.setInterval(read, 450);
-    return () => { active = false; window.clearInterval(timer); };
+    const poll = async () => {
+      if (!active) return;
+      if (document.visibilityState === "visible") await read();
+      if (active) timer = window.setTimeout(poll, 700);
+    };
+    const unlisten = listen("palette-open", () => { if (active) void read(); });
+    void unlisten.then(() => { if (active) void read(); }, () => { if (active) void read(); });
+    timer = window.setTimeout(poll, 700);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      void unlisten.then((stop) => stop(), () => {});
+    };
   }, []);
 
   useEffect(() => {
@@ -159,7 +194,7 @@ function App() {
     return () => window.removeEventListener("keydown", escape);
   }, []);
 
-  const unread = (view?.inbox.filter((notice) => !notice.read).length ?? 0) + (view?.orch_approvals.length ?? 0);
+  const pendingApprovals = view?.integration_approvals.length ?? 0;
   return (
     <div className="shell">
       <aside className="sidebar">
@@ -171,8 +206,11 @@ function App() {
           <button className={page === "commands" ? "nav active" : "nav"} onClick={() => setPage("commands")} aria-current={page === "commands" ? "page" : undefined}>
             <UiIcon name="terminal" className="nav-icon" /> Commands
           </button>
+          {view?.active_integration && <button className={page === "conversation" ? "nav active" : "nav"} onClick={() => setPage("conversation")} aria-current={page === "conversation" ? "page" : undefined}>
+            <UiIcon name="conversation" className="nav-icon" /> Conversation
+          </button>}
           <button className={page === "inbox" ? "nav active" : "nav"} onClick={() => setPage("inbox")} aria-current={page === "inbox" ? "page" : undefined}>
-            <UiIcon name="inbox" className="nav-icon" /> Inbox {unread > 0 && <span className="unread">{unread}</span>}
+            <UiIcon name="inbox" className="nav-icon" /> Inbox {pendingApprovals > 0 && <span className="unread" aria-label={`${pendingApprovals} pending approvals`}>{pendingApprovals}</span>}
           </button>
           <button className={page === "pets" ? "nav active" : "nav"} onClick={() => setPage("pets")} aria-current={page === "pets" ? "page" : undefined}>
             <UiIcon name="paw" className="nav-icon" /> Pets
@@ -181,7 +219,7 @@ function App() {
             <UiIcon name="settings" className="nav-icon" /> Settings
           </button>
           <button className={page === "integrations" ? "nav active" : "nav"} onClick={() => setPage("integrations")} aria-current={page === "integrations" ? "page" : undefined}>
-            <UiIcon name="sliders" className="nav-icon" /> Integrations
+            <UiIcon name="plug" className="nav-icon" /> Integrations
           </button>
           <button className={page === "advanced" ? "nav active" : "nav"} onClick={() => setPage("advanced")} aria-current={page === "advanced" ? "page" : undefined}>
             <UiIcon name="sliders" className="nav-icon" /> Advanced
@@ -196,15 +234,16 @@ function App() {
       <main className={page === "settings" || page === "integrations" || page === "advanced" || page === "app" ? "settings-main" : undefined}>
         {(issue || view?.issue) && <p className="error" role="alert">{issue || view?.issue}</p>}
         {view ? <>
-          {page === "commands" && view.orch_approvals.length > 0 &&
-            <button type="button" onClick={() => setPage("inbox")}>Review Assistant approval{view.orch_approvals.length > 1 ? "s" : ""}</button>}
+          {page === "commands" && view.integration_approvals.length > 0 &&
+            <button type="button" onClick={() => setPage("inbox")}>Review Assistant approval{view.integration_approvals.length > 1 ? "s" : ""}</button>}
           <div hidden={page !== "commands"}><Palette view={view} refresh={refresh} /></div>
-          {page === "inbox" && <Inbox view={view} refresh={refresh} />}
-          {page === "integrations" && <Integrations saved={view.orchestrator} refresh={refresh} />}
+          {page === "conversation" && <Conversation view={view} refresh={refresh} />}
+          {page === "inbox" && <Inbox view={view} refresh={refresh} openAdvanced={() => setPage("advanced")} />}
+          {page === "integrations" && <Integrations installed={view.settings.integrations} active={view.active_integration} refresh={refresh} />}
           <Suspense fallback={page !== "commands" && <p className="page-loading" role="status">Loading…</p>}>
             {page === "pets" && <PetsPage installed={view.installed} activeId={view.settings.pet} refresh={refresh} />}
             {page === "settings" && <SettingsPage view={view} refresh={refresh} openPets={() => setPage("pets")} />}
-            {page === "advanced" && <AdvancedPage key={view.settings.pet} pet={view.settings.pet} petName={view.pet_name} saved={view.settings.chatter} lastFact={view.last_fact} refresh={refresh} />}
+            {page === "advanced" && <AdvancedPage saved={view.settings.chatter} lastFact={view.last_fact} refresh={refresh} />}
             {page === "app" && <AppInfo update={view.update} refresh={refresh} />}
           </Suspense>
         </> : !issue && <p role="status">Opening Tanuki…</p>}
@@ -213,53 +252,121 @@ function App() {
   );
 }
 
-function Integrations({ saved, refresh }: { saved: OrchestratorSettings; refresh: () => Promise<void> }) {
-  const [enabled, setEnabled] = useState(saved.enabled);
-  const [executable, setExecutable] = useState(saved.executable ?? "");
+function Integrations({ installed, active, refresh }: {
+  installed: IntegrationManifest[];
+  active: IntegrationManifest | null;
+  refresh: () => Promise<void>;
+}) {
+  const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
-  const settings = { enabled, executable: executable.trim() || null };
-  const changed = settings.enabled !== saved.enabled || settings.executable !== saved.executable;
+  const [feedback, setFeedback] = useState<{ id?: string; text: string; error?: boolean }>();
+  const picker = useRef<HTMLInputElement>(null);
 
-  async function apply(action: "save_orchestrator" | "check_orchestrator") {
+  async function importManifest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!file || busy) return;
     setBusy(true);
-    setError("");
-    setStatus("");
+    setFeedback(undefined);
     try {
-      await invoke(action, { settings });
-      if (action === "save_orchestrator") {
-        await refresh();
-        setStatus(enabled ? "Orchestrator enabled." : "Orchestrator disabled.");
-      } else {
-        setStatus("Connected to Orchestrator.");
-      }
+      if (file.size > 64 * 1024) throw new Error("Integration manifests must be at most 64 KiB.");
+      await invoke("import_integration", { manifest: await file.text() });
+      setFile(null);
+      if (picker.current) picker.current.value = "";
+      await refresh();
+      setFeedback({ text: "Integration imported." });
     } catch (reason) {
-      setError(String(reason));
+      setFeedback({ text: String(reason), error: true });
     } finally {
       setBusy(false);
     }
   }
 
+  async function apply(item: IntegrationManifest, action: "toggle" | "test" | "remove") {
+    if (busy) return;
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      switch (action) {
+        case "toggle":
+          await invoke("set_integration_enabled", { id: item.id, enabled: active?.id !== item.id });
+          break;
+        case "test":
+          await invoke("check_integration", { id: item.id });
+          break;
+        case "remove":
+          await invoke("remove_integration", { id: item.id });
+          break;
+      }
+      if (action !== "test") await refresh();
+      if (action === "test") setFeedback({ id: item.id, text: "Connection successful." });
+      if (action === "remove") setFeedback({ text: `${item.name} removed.` });
+    } catch (reason) {
+      setFeedback({ id: item.id, text: String(reason), error: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const status = (message: NonNullable<typeof feedback>) =>
+    <p className={message.error ? "error" : "muted"} role={message.error ? "alert" : "status"}>{message.text}</p>;
+
   return <>
     <header className="page-heading"><h1 tabIndex={-1}>Integrations</h1></header>
-    <form className="settings" onSubmit={(event) => { event.preventDefault(); void apply("save_orchestrator"); }}>
-      <fieldset disabled={busy}>
-        <legend>Orchestrator Assistant</legend>
-        <label className="check"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /> Enable Talk mode</label>
-        <p className="muted">Send plain text to the Assistant and use a slash for Tanuki commands, such as /uuid.</p>
-        <label>Orchestrator executable
-          <input type="text" value={executable} onChange={(event) => setExecutable(event.target.value)} placeholder="Find orch automatically" spellCheck={false} autoComplete="off" />
-        </label>
-        <p className="muted">Orchestrator must be installed and running. Enter its full executable path if Tanuki cannot find it.</p>
-        <div className="actions">
-          <button type="submit" className="primary" disabled={!changed}>Save</button>
-          <button type="button" onClick={() => void apply("check_orchestrator")}>Test connection</button>
-        </div>
-      </fieldset>
-      {status && <p role="status">{status}</p>}
-      {error && <p className="error" role="alert">{error}</p>}
-    </form>
+    <div className="integrations-content">
+      <section className="integration-import" aria-labelledby="workspace-mode">
+        <h2 id="workspace-mode">Workspace Auto-Approval</h2>
+        <p>Manage workspace-wide Auto-Approval in the connected assistant. Individual approvals in Tanuki apply only to the selected action.</p>
+      </section>
+      <section className="integration-import" aria-labelledby="integration-import-title">
+        <h2 id="integration-import-title">Import an integration</h2>
+        <form className="integration-import-form" onSubmit={(event) => void importManifest(event)}>
+          <input ref={picker} type="file" accept=".json,application/json" hidden disabled={busy}
+            onChange={(event) => {
+              setFile(event.currentTarget.files?.[0] ?? null);
+              setFeedback(undefined);
+            }} />
+          <button type="button" className="integration-file-picker" disabled={busy}
+            aria-label={file ? "Replace integration manifest" : "Choose integration manifest"}
+            aria-describedby="integration-file-name" onClick={() => picker.current?.click()}>
+            <span id="integration-file-name" className={file ? "integration-file-name" : "integration-file-name placeholder"}
+              title={file?.name}>{file?.name ?? "Choose a JSON manifest"}</span>
+            <span className="integration-file-action" aria-hidden="true">{file ? "Replace" : "Browse"}</span>
+          </button>
+          <button type="submit" className="primary" disabled={busy || !file}>Import</button>
+        </form>
+        {feedback && !feedback.id && status(feedback)}
+      </section>
+      <section aria-labelledby="installed-integrations-title">
+        <h2 id="installed-integrations-title">Installed integrations</h2>
+        {installed.length === 0 ? <p className="empty">No integrations installed.</p> :
+          <ul className="integration-list">
+            {installed.map((item) => {
+              const enabled = active?.id === item.id;
+              return <li key={item.id} className="integration-item">
+                <div className="integration-item-heading">
+                  <span className="integration-icon"><UiIcon name="plug" /></span>
+                  <div><h3>{item.name}</h3><p className="muted">{enabled ? "Active in Talk mode" : "Disabled"}</p></div>
+                </div>
+                <details className="integration-details">
+                  <summary>Run command</summary>
+                  <code>{[item.executable, ...item.args].join(" ")}</code>
+                  <p className="muted">Enable or test integrations you trust.</p>
+                </details>
+                <div className="actions">
+                  <button type="button" className={enabled ? undefined : "primary"} disabled={busy}
+                    aria-label={`${enabled ? "Disable" : "Enable"} ${item.name}`}
+                    onClick={() => void apply(item, "toggle")}>{enabled ? "Disable" : "Enable"}</button>
+                  <button type="button" disabled={busy} aria-label={`Test connection for ${item.name}`}
+                    onClick={() => void apply(item, "test")}>Test connection</button>
+                  <button type="button" className="integration-remove" disabled={busy} aria-label={`Remove ${item.name}`}
+                    onClick={() => void apply(item, "remove")}>Remove</button>
+                </div>
+                {feedback?.id === item.id && status(feedback)}
+              </li>;
+            })}
+          </ul>}
+      </section>
+    </div>
   </>;
 }
 
@@ -269,7 +376,63 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
   const [result, setResult] = useState<CommandResult | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"assistant" | "command" | null>(null);
-  const field = useRef<HTMLInputElement>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const history = useRef<string[]>([]);
+  const historyIndex = useRef(0);
+  const draft = useRef("");
+  const [images, setImages] = useState<{ id: number; data: string }[]>([]);
+  const nextImage = useRef(1);
+  const readingClipboard = useRef(false);
+  const pastedCaret = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    if (pastedCaret.current === null) return;
+    field.current?.setSelectionRange(pastedCaret.current, pastedCaret.current);
+    pastedCaret.current = null;
+  }, [input]);
+
+  function talkingToAssistant(command: string) {
+    if (!view.active_integration) return false;
+    const name = /^\/([^\s]+)/.exec(command.trimStart())?.[1];
+    return !view.catalog.some((entry) => entry.name === name)
+      && !view.settings.commands.some((entry) => entry.name === name);
+  }
+
+  async function pasteImages(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    if (!talkingToAssistant(input)) return;
+    const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
+    if (!files.length) return;
+    event.preventDefault();
+    if (readingClipboard.current || busy) return;
+    const editor = event.currentTarget;
+    const activeImages = images.filter(({ id }) => editor.value.includes(`[Image #${id}]`));
+    if (activeImages.length + files.length > 4 || files.some((file) =>
+      file.size > 4 * 1024 * 1024 || !["image/png", "image/jpeg", "image/webp"].includes(file.type))) {
+      setError("Paste up to four PNG, JPEG, or WebP images of up to 4 MiB each.");
+      return;
+    }
+    readingClipboard.current = true;
+    try {
+      const attachments = await Promise.all(files.map((file) => new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("Could not read the clipboard image."));
+        reader.readAsDataURL(file);
+      })));
+      const added = attachments.map((data) => ({ id: nextImage.current++, data }));
+      const markers = added.map(({ id }) => `[Image #${id}]`).join(" ");
+      const { value, selectionStart, selectionEnd } = editor;
+      const prefix = value.slice(0, selectionStart);
+      const suffix = value.slice(selectionEnd);
+      const before = prefix && !/\s$/.test(prefix) ? " " : "";
+      const after = !suffix || !/^\s|^[.,;:!?)]/.test(suffix) ? " " : "";
+      pastedCaret.current = prefix.length + before.length + markers.length + after.length;
+      setInput(prefix + before + markers + after + suffix);
+      setImages([...activeImages, ...added]);
+      setError("");
+    } catch (reason) { setError(String(reason)); }
+    finally { readingClipboard.current = false; }
+  }
   const list = useRef<HTMLDivElement>(null);
   const entries: Entry[] = [
     ...view.catalog,
@@ -292,7 +455,7 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
     ...(isCep ? [{ flag: "--prefix", description: "Start the CEP with 1 to 7 digits" }] : []),
   ];
   if (needsState) docOptions.push(...view.cep_states.map((uf) => ({ flag: uf, description: "Look up an address in " + uf })));
-  const matches = view.orchestrator.enabled && !input.trimStart().startsWith("/") ? [] : docQuery ? docOptions.filter(({ flag }) => flag.toLowerCase().startsWith(docQuery[2].toLowerCase())).map(({ flag, description }) => ({
+  const matches = view.active_integration && !input.trimStart().startsWith("/") ? [] : docQuery ? docOptions.filter(({ flag }) => flag.toLowerCase().startsWith(docQuery[2].toLowerCase())).map(({ flag, description }) => ({
     name: docQuery[1].toLowerCase() + " " + flag,
     usage: "/" + docQuery[1].toLowerCase() + " " + flag,
     description,
@@ -310,16 +473,35 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
   }, [selection]);
 
   async function execute(command: string) {
-    if (busy) return;
-    const talking = view.orchestrator.enabled && !command.trimStart().startsWith("/");
+    if (busy || readingClipboard.current) return;
+    const talking = talkingToAssistant(command);
+    const attachments: typeof images = [];
+    const sent = talking ? command.replace(/\[Image #(\d+)\]/g, (marker, index: string) => {
+      const attachment = images.find(({ id }) => id === Number(index));
+      if (!attachment) return marker;
+      let position = attachments.findIndex(({ id }) => id === attachment.id);
+      if (position < 0) position = attachments.push(attachment) - 1;
+      return `[Image #${position + 1}]`;
+    }) : command;
     setBusy(talking ? "assistant" : "command");
-    if (talking) setInput("");
+    if (talking) { setInput(""); setImages([]); }
     setError("");
     setResult(null);
     try {
-      setResult(await invoke<CommandResult>("run_command", { input: command }));
+      setResult(await invoke<CommandResult>("run_command", { input: sent, images: attachments.map(({ data }) => data) }));
+      if (talking && command.trim()) {
+        const recalled = command.replace(/\[Image #(\d+)\]/g, (marker, id: string) =>
+          images.some((image) => image.id === Number(id)) ? "" : marker).trim();
+        if (recalled) history.current.push(recalled);
+        if (history.current.length > 50) history.current.shift();
+        historyIndex.current = history.current.length;
+        draft.current = "";
+      }
     } catch (reason) {
-      if (talking) setInput((draft) => draft || command);
+      if (talking) {
+        setInput((draft) => draft || command);
+        setImages((current) => current.length ? current : images);
+      }
       setError(String(reason));
       return;
     } finally {
@@ -347,11 +529,28 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
       select(active);
       return;
     }
-    if (input.trim()) void execute(view.orchestrator.enabled || input.trimStart().startsWith("/") ? input : "/" + input.trimStart());
+    if (input.trim()) void execute(view.active_integration || input.trimStart().startsWith("/") ? input : "/" + input.trimStart());
   }
 
-  function navigate(event: KeyboardEvent<HTMLInputElement>) {
-    if (matches.length === 0) return;
+  function navigate(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+      return;
+    }
+    if (matches.length === 0) {
+      if (!view.active_integration || !history.current.length
+          || images.some(({ id }) => input.includes(`[Image #${id}]`)) || event.shiftKey
+          || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+      if (input.includes("\n") && (event.key === "ArrowUp"
+          ? input.lastIndexOf("\n", event.currentTarget.selectionStart - 1) >= 0
+          : input.indexOf("\n", event.currentTarget.selectionEnd) >= 0)) return;
+      event.preventDefault();
+      if (event.key === "ArrowUp" && historyIndex.current === history.current.length) draft.current = input;
+      historyIndex.current = Math.max(0, Math.min(history.current.length, historyIndex.current + (event.key === "ArrowUp" ? -1 : 1)));
+      setInput(history.current[historyIndex.current] ?? draft.current);
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const offset = event.key === "ArrowDown" ? 1 : -1;
@@ -373,26 +572,31 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
 
   return <>
     <header className="page-heading">
-      <h1 tabIndex={-1}>{view.orchestrator.enabled ? "Orchestrator Assistant" : "Command palette"}</h1>
+      <h1 tabIndex={-1}>{view.active_integration?.name ?? "Command palette"}</h1>
     </header>
     <form className="command-field" onSubmit={submit}>
       <span aria-hidden="true">›</span>
-      <input
-        id="command-input" ref={field} spellCheck={false} value={input}
-        autoComplete="off" aria-label={view.orchestrator.enabled ? "Message or slash command" : "Slash command"} placeholder={view.orchestrator.enabled ? "Talk to the Assistant or type /command" : "Type a command"}
+      <textarea
+        id="command-input" rows={1} ref={field} spellCheck={false} value={input}
+        autoComplete="off" aria-label={view.active_integration ? "Message or slash command" : "Slash command"} placeholder={view.active_integration ? "Talk to the Assistant or type /command" : "Type a command"}
         role="combobox" aria-autocomplete="list" aria-expanded={matches.length > 0}
         aria-controls="command-list" aria-activedescendant={active ? `command-${encodeURIComponent(active.name)}` : undefined}
         onChange={(event) => { setInput(event.target.value); setSelection(0); }}
-        onKeyDown={navigate}
+        onKeyDown={navigate} onPaste={(event) => void pasteImages(event)}
       />
       <button type="submit" disabled={busy !== null || (!input && !active)} aria-label="Run command"><kbd>↵</kbd></button>
     </form>
-    {busy && <p role="status" className="muted">{busy === "assistant" ? "Waiting for the Assistant…" : "Running command…"}</p>}
+    {view.integration_approvals.length > 0 && <p className="muted">
+      Review individual requests in pet chat or Inbox. Manage workspace Auto-Approval in the connected assistant.
+    </p>}
+    {busy && <p role="status" className="muted">{busy === "assistant" ? "Submitting to the Assistant…" : "Running command…"}</p>}
     {error && <pre className="error" role="alert">{error}</pre>}
     {result && <section className="result" aria-live="polite" aria-label="Command result">
       <div className="result-heading"><strong>Result</strong>{result.text &&
         <button className="text-button" onClick={() => void copy()}>{result.copied ? "Copied" : "Copy"}</button>}</div>
-      <pre tabIndex={0}>{result.text || "Command finished with no output"}</pre>
+      {result.assistant_reply && result.text.trim()
+        ? <div className="assistant-result" tabIndex={0}><ReplyMarkdown text={result.text} /></div>
+        : <pre className={result.submission_uncertain ? "error" : undefined} tabIndex={0}>{result.text || "Command finished with no output"}</pre>}
     </section>}
     {matches.length > 0 && <div className="command-list" id="command-list" ref={list} role="listbox" aria-label="Matching commands">
       {matches.map((entry) =>
@@ -402,18 +606,98 @@ function Palette({ view, refresh }: { view: View; refresh: () => Promise<void> }
         </button>
       )}
     </div>}
-    <footer className="hints"><span><kbd>↑</kbd> <kbd>↓</kbd> Navigate</span><span><kbd>Tab</kbd> Complete</span><span><kbd>↵</kbd> Run</span></footer>
+    <footer className="hints"><span><kbd>↑</kbd> <kbd>↓</kbd> {view.active_integration ? "History or suggestions" : "Navigate"}</span><span><kbd>Tab</kbd> Complete</span><span><kbd>↵</kbd> Run</span></footer>
   </>;
 }
 
-function Inbox({ view, refresh }: { view: View; refresh: () => Promise<void> }) {
+const deliveryLabels: Record<ChatMessage["delivery"], string> = {
+  queued: "Queued in Tanuki", editing: "Paused for editing", sending: "Sending",
+  sent: "Sent", remote_queued: "Queued by Assistant", unconfirmed: "Delivery unconfirmed",
+  failed: "Not sent", cancelled: "Cancelled",
+};
+
+function Conversation({ view, refresh }: { view: View; refresh: () => Promise<void> }) {
+  const [draft, setDraft] = useState<{ id: number; text: string }>();
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [error, setError] = useState("");
+  const activeDraft = draft && view.conversation_messages.some((message) => message.id === draft.id && message.delivery === "editing") ? draft : undefined;
+  const items = [
+    ...view.conversation_messages.map((message) => ({ id: message.id, message })),
+    ...view.integration_replies.map(([id, reply]) => ({ id, reply })),
+  ].sort((left, right) => right.id - left.id);
+
+  async function update(message: ChatMessage, action: string, text?: string) {
+    setBusy(true);
+    setError("");
+    try {
+      if (action !== "edit" || message.delivery !== "editing") {
+        await invoke("edit_chat_message", { id: message.id, action, text });
+      }
+      setDraft(action === "edit" ? { id: message.id, text: message.text } : undefined);
+      await refresh();
+    } catch (reason) { setError(String(reason)); }
+    finally { setBusy(false); }
+  }
+
+  async function read(id: number, copy?: string) {
+    setFeedback("");
+    setError("");
+    try {
+      if (copy !== undefined) {
+        await invoke("copy_text", { text: copy });
+        setFeedback("Reply copied.");
+      }
+      await invoke("mark_chat_reply_read", { id });
+      await refresh();
+    } catch (reason) { setError(String(reason)); }
+  }
+
+  return <>
+    <header className="page-heading"><h1 tabIndex={-1}>Conversation</h1></header>
+    {error && <p role="alert" className="error">{error}</p>}
+    {feedback && <p role="status">{feedback}</p>}
+    {items.length === 0 && <p className="empty">Send a message from the pet or Commands to start a conversation with your Assistant.</p>}
+    <ul className="conversation-list">{items.map((item) => {
+      if ("reply" in item) {
+        const unread = !view.read_replies.includes(item.id);
+        return <li key={item.id}>
+          <details onToggle={(event) => { if (event.currentTarget.open && unread) void read(item.id); }}>
+            <summary>Assistant reply {unread && <span className="unread">Unread</span>}</summary>
+            <div className="assistant-result" tabIndex={0}><ReplyMarkdown text={item.reply} /></div>
+            <button type="button" className="text-button" onClick={() => void read(item.id, item.reply)}>Copy reply</button>
+          </details>
+        </li>;
+      }
+      const { message } = item;
+      const editing = activeDraft?.id === message.id;
+      const changeable = message.delivery === "queued" || message.delivery === "editing";
+      return <li key={item.id}>
+        <strong>Message #{item.id} · {deliveryLabels[message.delivery]}</strong>
+        {message.attachments > 0 && <p className="muted">{message.attachments} {message.attachments === 1 ? "attachment" : "attachments"}</p>}
+        {editing ? <textarea rows={4} aria-label={`Edit message #${item.id}`} value={activeDraft.text}
+          onChange={(event) => setDraft({ id: item.id, text: event.currentTarget.value })} /> : <pre className="assistant-result" tabIndex={0}>{message.text}</pre>}
+        {message.detail && <p role="status">{message.detail}</p>}
+        {changeable && <div className="actions">
+          {editing ? <>
+            <button type="button" disabled={busy} onClick={() => void update(message, "save", activeDraft.text)}>Save and queue</button>
+            <button type="button" disabled={busy} onClick={() => void update(message, "resume")}>Discard edit</button>
+          </> : <button type="button" disabled={busy || !!activeDraft} onClick={() => void update(message, "edit")}>Edit</button>}
+          <button type="button" disabled={busy || (!!activeDraft && !editing)} onClick={() => void update(message, "cancel")}>Cancel message</button>
+        </div>}
+      </li>;
+    })}</ul>
+  </>;
+}
+
+function Inbox({ view, refresh, openAdvanced }: { view: View; refresh: () => Promise<void>; openAdvanced: () => void }) {
   const [error, setError] = useState("");
   const [resolving, setResolving] = useState(false);
   async function resolve(id: string, approve: boolean) {
     setResolving(true);
     setError("");
     try {
-      await invoke("resolve_orchestrator_approval", { id, approve });
+      await invoke("resolve_integration_approval", { id, approve });
       await refresh();
     } catch (reason) {
       setError(String(reason));
@@ -421,43 +705,42 @@ function Inbox({ view, refresh }: { view: View; refresh: () => Promise<void> }) 
       setResolving(false);
     }
   }
-  async function mark(id: number | null) {
-    try { await invoke("mark_read", { id }); await refresh(); }
-    catch (reason) { setError(String(reason)); }
-  }
   return <>
     <header className="page-heading row">
       <h1 tabIndex={-1}>Inbox</h1>
-      {view.inbox.some((notice) => !notice.read) && <button className="text-button" onClick={() => void mark(null)}>Mark all read</button>}
     </header>
     {error && <p className="error" role="alert">{error}</p>}
-    {view.orch_approvals.length > 0 && <>
+    {view.integration_approvals.length > 0 && <>
       <h2>Assistant approvals</h2>
       <ul className="notice-list">
-        {view.orch_approvals.map((item) => <li key={item.id}><div>
+        {view.integration_approvals.map((item) => <li key={item.id}><div>
           <strong>{item.summary}</strong>
+          <p className="muted">Request <code>{item.id}</code></p>
           {item.warning && <p className="error">{item.warning}</p>}
           <details className="result"><summary>Request details</summary><pre>{item.details}</pre></details>
           <div className="actions">
             {item.requires_workspace_choice
-              ? <p className="muted">Open Orchestrator to choose how to move the workspace.</p>
+              ? <p className="muted">Use the connected assistant app to choose how to move the workspace.</p>
               : <button type="button" className="primary" disabled={resolving} onClick={() => void resolve(item.id, true)}>Approve</button>}
             <button type="button" disabled={resolving} onClick={() => void resolve(item.id, false)}>Decline</button>
           </div>
         </div></li>)}
       </ul>
     </>}
-    {view.inbox.length === 0 && view.orch_approvals.length === 0 && <p className="empty">No notifications yet.</p>}
+    {view.inbox.length === 0 && view.integration_approvals.length === 0 && <div className="empty">
+      <p>Completed timers, reminders, and activity from enabled agent hooks appear here.
+        {view.active_integration && " Assistant approval requests also appear here."}
+      </p>
+      {!view.last_codex_event && <button type="button" className="text-button" onClick={openAdvanced}>Set up agent hooks</button>}
+    </div>}
     <ul className="notice-list">
       {view.inbox.map((notice) => <li key={notice.id}>
-        <span className={notice.read ? "dot read" : "dot"} aria-label={notice.read ? "Read" : "Unread"} />
         <div>
           <strong>{notice.title}</strong>
           {notice.detail && <p>{notice.detail}</p>}
           {notice.reply && <ReplyMarkdown text={notice.reply} />}
           <time>{formatDate(notice.at)}</time>
         </div>
-        {!notice.read && <button className="text-button" onClick={() => void mark(notice.id)}>Mark read</button>}
       </li>)}
     </ul>
     {view.deadlines.length > 0 && <>
@@ -599,7 +882,7 @@ function SettingsPage({ view, refresh, openPets }: { view: View; refresh: () => 
       </section>
       </>}
       {section === "Pet" && <>
-      {!view.overlay_supported && <p className="empty">The desktop pet requires a Wayland compositor with Layer Shell support.</p>}
+      {!view.overlay_supported && <p className="empty">The desktop pet could not open on this session. The command palette is available here.</p>}
       <section className="settings-wide">
         <div className="row"><h2>Desktop pet</h2>
           <button type="button" className="text-button" onClick={openPets}>Manage pets</button>
